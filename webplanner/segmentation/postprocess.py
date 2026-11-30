@@ -12,6 +12,7 @@ Steps, in order:
 """
 from __future__ import annotations
 
+from numbers import Integral
 from typing import Optional, Sequence, Union
 
 import numpy as np
@@ -21,7 +22,7 @@ from ..types import BACKGROUND, BRANCH, LABELS, NECK, PARENT, SAC, Volume
 
 
 def _structure(connectivity: int) -> np.ndarray:
-    if connectivity not in (1, 2, 3):
+    if isinstance(connectivity, (bool, np.bool_)) or not isinstance(connectivity, Integral) or connectivity not in (1, 2, 3):
         raise ValueError("connectivity must be 1 (6-), 2 (18-) or 3 (26-neighbourhood)")
     return ndi.generate_binary_structure(3, connectivity)
 
@@ -49,6 +50,9 @@ def postprocess(labels: Union[np.ndarray, Volume], spacing: Optional[Sequence[fl
         keep_largest_sac: run step 1.
         constrain_landing_zone: run step 3.
     """
+    min_vessel_mm3 = float(min_vessel_mm3)
+    if not np.isfinite(min_vessel_mm3) or min_vessel_mm3 < 0:
+        raise ValueError("min_vessel_mm3 must be finite and non-negative")
     vol = labels if isinstance(labels, Volume) else None
     arr = np.asarray(vol.array if vol is not None else labels)
     if arr.ndim != 3:
