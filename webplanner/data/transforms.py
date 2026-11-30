@@ -12,6 +12,7 @@ Gaussian blur 0.2, brightness 0.15, contrast 0.15, inverted gamma 0.1, gamma 0.3
 """
 from __future__ import annotations
 
+from numbers import Integral
 from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -45,6 +46,22 @@ def _channels(image: np.ndarray) -> Tuple[np.ndarray, bool]:
     if image.ndim == 4:
         return image, False
     raise ValueError(f"expected a 3D or channel-first 4D image, got shape {image.shape}")
+
+
+
+
+def _patch_dimensions(size):
+    values = tuple(size)
+    if len(values) != 3 or any(isinstance(n, (bool, np.bool_)) or not isinstance(n, Integral) or n <= 0 for n in values):
+        raise ValueError("patch_size must contain three positive integer dimensions")
+    return tuple(map(int, values))
+
+
+def _spatial_inputs(image, label):
+    img, squeeze = _channels(image)
+    if not all(img.shape) or (label is not None and label.shape != img.shape[1:]):
+        raise ValueError("spatial transforms require non-empty aligned image and label grids")
+    return img, squeeze
 
 
 def _uniform(rng: np.random.Generator, r: Union[float, Range]) -> float:
@@ -136,11 +153,13 @@ class SpatialTransform(Transform):
         self.p_rotation = _probability(p_rotation, "p_rotation")
         self.p_scale = _probability(p_scale, "p_scale")
         self.p_elastic = _probability(p_elastic, "p_elastic")
-        self.patch_size = None if patch_size is None else tuple(int(s) for s in patch_size)
-        self.order_image, self.mode = order_image, mode
+        self.patch_size = None if patch_size is None else _patch_dimensions(patch_size)
+        if isinstance(order_image, (bool, np.bool_)) or not isinstance(order_image, Integral) or not 0 <= order_image <= 5:
+            raise ValueError("order_image must be an integer from 0 to 5")
+        self.order_image, self.mode = int(order_image), mode
 
     def apply(self, image: np.ndarray, label: Optional[np.ndarray], rng: np.random.Generator) -> Pair:
-        img, squeeze = _channels(image)
+        img, squeeze = _spatial_inputs(image, label)
         in_shape = np.asarray(img.shape[1:])
         out_shape = tuple(self.patch_size) if self.patch_size is not None else tuple(in_shape)
 
@@ -210,10 +229,13 @@ class Mirror(Transform):
 
     def __init__(self, axes: Sequence[int] = (0, 1, 2), p_axis: float = 0.5, p: float = 1.0) -> None:
         super().__init__(p)
-        self.axes, self.p_axis = tuple(axes), _probability(p_axis, "p_axis")
+        axes = tuple(axes)
+        if len(set(axes)) != len(axes) or any(isinstance(a, (bool, np.bool_)) or not isinstance(a, Integral) or a not in (0, 1, 2) for a in axes):
+            raise ValueError("mirror axes must be distinct spatial axis integers 0, 1 or 2")
+        self.axes, self.p_axis = axes, _probability(p_axis, "p_axis")
 
     def apply(self, image: np.ndarray, label: Optional[np.ndarray], rng: np.random.Generator) -> Pair:
-        img, squeeze = _channels(image)
+        img, squeeze = _spatial_inputs(image, label)
         flip = [a for a in self.axes if rng.random() < self.p_axis]
         if not flip:
             return image, label
@@ -338,6 +360,7 @@ def enlarged_size(patch_size: Sequence[int], rotation_deg: Union[float, Sequence
         raise ValueError("rotation_deg needs one range per axis (z, y, x)")
     rotation_deg = [_range(r, "rotation_deg") for r in rotation_deg]
     scale_range = None if scale_range is None else _range(scale_range, "scale_range", 0, strict=True)
+    patch_size = _patch_dimensions(patch_size)
     half = (np.asarray(patch_size, float) - 1) / 2.0
     corners = np.array(np.meshgrid(*[[-h, h] for h in half], indexing="ij")).reshape(3, -1)
     angles = [np.deg2rad(max(abs(lo), abs(hi))) for lo, hi in rotation_deg]
