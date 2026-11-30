@@ -28,6 +28,16 @@ def _probability(value, name):
 
 
 
+
+
+def _range(value, name, minimum=None, strict=False):
+    values = (float(value),) * 2 if np.isscalar(value) else tuple(map(float, value))
+    if (len(values) != 2 or not np.isfinite(values).all() or values[0] > values[1]
+            or (minimum is not None and (values[0] <= minimum if strict else values[0] < minimum))):
+        raise ValueError(f"{name} must be a finite ordered range with valid bounds")
+    return values
+
+
 def _channels(image: np.ndarray) -> Tuple[np.ndarray, bool]:
     """Return a channel-first view and whether a channel axis was added."""
     if image.ndim == 3:
@@ -116,12 +126,13 @@ class SpatialTransform(Transform):
         super().__init__(p)
         if rotation_deg is not None and np.isscalar(rotation_deg):
             rotation_deg = [(-float(rotation_deg), float(rotation_deg))] * 3
-        self.rotation_deg = None if rotation_deg is None else [tuple(map(float, r)) for r in rotation_deg]
+        self.rotation_deg = None if rotation_deg is None else [_range(r, "rotation_deg") for r in rotation_deg]
         if self.rotation_deg is not None and len(self.rotation_deg) != 3:
             raise ValueError("rotation_deg needs one range per axis (z, y, x)")
-        self.scale_range = scale_range
+        self.scale_range = None if scale_range is None else _range(scale_range, "scale_range", 0, strict=True)
         self.elastic = elastic
-        self.elastic_alpha, self.elastic_sigma = elastic_alpha, elastic_sigma
+        self.elastic_alpha = _range(elastic_alpha, "elastic_alpha", 0)
+        self.elastic_sigma = _range(elastic_sigma, "elastic_sigma", 0)
         self.p_rotation = _probability(p_rotation, "p_rotation")
         self.p_scale = _probability(p_scale, "p_scale")
         self.p_elastic = _probability(p_elastic, "p_elastic")
@@ -220,7 +231,7 @@ class GaussianNoise(Transform):
 
     def __init__(self, variance: Range = (0.0, 0.1), p: float = 0.1) -> None:
         super().__init__(p)
-        self.variance = variance
+        self.variance = _range(variance, "variance", 0)
 
     def apply(self, image, label, rng):
         sd = np.sqrt(_uniform(rng, self.variance))
@@ -232,7 +243,7 @@ class GaussianBlur(Transform):
 
     def __init__(self, sigma: Range = (0.5, 1.0), per_axis: bool = True, p: float = 0.2) -> None:
         super().__init__(p)
-        self.sigma, self.per_axis = sigma, per_axis
+        self.sigma, self.per_axis = _range(sigma, "sigma", 0), per_axis
 
     def apply(self, image, label, rng):
         img, squeeze = _channels(image)
@@ -247,7 +258,8 @@ class BrightnessContrast(Transform):
     def __init__(self, brightness: Range = (0.75, 1.25), contrast: Range = (0.75, 1.25), p_brightness: float = 0.15,
                  p_contrast: float = 0.15, preserve_range: bool = True, p: float = 1.0) -> None:
         super().__init__(p)
-        self.brightness, self.contrast = brightness, contrast
+        self.brightness = _range(brightness, "brightness", 0)
+        self.contrast = _range(contrast, "contrast", 0)
         self.p_brightness = _probability(p_brightness, "p_brightness")
         self.p_contrast = _probability(p_contrast, "p_contrast")
         self.preserve_range = preserve_range
@@ -270,7 +282,8 @@ class Gamma(Transform):
     def __init__(self, gamma_range: Range = (0.7, 1.5), invert: bool = False, retain_stats: bool = True,
                  p: float = 0.3) -> None:
         super().__init__(p)
-        self.gamma_range, self.invert, self.retain_stats = gamma_range, invert, retain_stats
+        self.gamma_range = _range(gamma_range, "gamma_range", 0, strict=True)
+        self.invert, self.retain_stats = invert, retain_stats
 
     def apply(self, image, label, rng):
         x = image.astype(np.float32, copy=True)
@@ -321,6 +334,10 @@ def enlarged_size(patch_size: Sequence[int], rotation_deg: Union[float, Sequence
     """
     if np.isscalar(rotation_deg):
         rotation_deg = [(-float(rotation_deg), float(rotation_deg))] * 3
+    if len(rotation_deg) != 3:
+        raise ValueError("rotation_deg needs one range per axis (z, y, x)")
+    rotation_deg = [_range(r, "rotation_deg") for r in rotation_deg]
+    scale_range = None if scale_range is None else _range(scale_range, "scale_range", 0, strict=True)
     half = (np.asarray(patch_size, float) - 1) / 2.0
     corners = np.array(np.meshgrid(*[[-h, h] for h in half], indexing="ij")).reshape(3, -1)
     angles = [np.deg2rad(max(abs(lo), abs(hi))) for lo, hi in rotation_deg]
