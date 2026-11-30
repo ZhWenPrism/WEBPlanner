@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 import logging
 import os
 import platform
@@ -13,6 +12,8 @@ from pathlib import Path
 from typing import Dict, Optional, Union
 
 import numpy as np
+
+from .io import write_json
 
 PACKAGES = ("numpy", "scipy", "scikit-learn:sklearn", "statsmodels", "scikit-image:skimage", "torch", "monai", "nnunetv2",
             "SimpleITK", "nibabel", "pydicom", "pandas", "yaml")
@@ -58,9 +59,7 @@ def environment() -> Dict[str, object]:
 def write_environment(out_dir: Union[str, Path]) -> Path:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    p = out / "environment.json"
-    p.write_text(json.dumps(environment(), indent=2), encoding="utf-8")
-    return p
+    return write_json(environment(), out / "environment.json")
 
 
 def get_logger(name: str = "webplanner", log_file: Optional[Union[str, Path]] = None, level: int = logging.INFO) -> logging.Logger:
