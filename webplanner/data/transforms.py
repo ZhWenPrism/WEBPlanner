@@ -20,6 +20,13 @@ from scipy import ndimage as ndi
 Range = Tuple[float, float]
 Pair = Tuple[np.ndarray, Optional[np.ndarray]]
 
+def _probability(value, name):
+    value = float(value)
+    if not np.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError(f"{name} must be finite and in [0, 1]")
+    return value
+
+
 
 def _channels(image: np.ndarray) -> Tuple[np.ndarray, bool]:
     """Return a channel-first view and whether a channel axis was added."""
@@ -51,7 +58,7 @@ class Transform:
     """Base class: applies :meth:`apply` with probability ``p``."""
 
     def __init__(self, p: float = 1.0) -> None:
-        self.p = float(p)
+        self.p = _probability(p, "p")
 
     def __call__(self, image: np.ndarray, label: Optional[np.ndarray], rng: np.random.Generator) -> Pair:
         if self.p < 1.0 and rng.random() >= self.p:
@@ -115,7 +122,9 @@ class SpatialTransform(Transform):
         self.scale_range = scale_range
         self.elastic = elastic
         self.elastic_alpha, self.elastic_sigma = elastic_alpha, elastic_sigma
-        self.p_rotation, self.p_scale, self.p_elastic = p_rotation, p_scale, p_elastic
+        self.p_rotation = _probability(p_rotation, "p_rotation")
+        self.p_scale = _probability(p_scale, "p_scale")
+        self.p_elastic = _probability(p_elastic, "p_elastic")
         self.patch_size = None if patch_size is None else tuple(int(s) for s in patch_size)
         self.order_image, self.mode = order_image, mode
 
@@ -190,7 +199,7 @@ class Mirror(Transform):
 
     def __init__(self, axes: Sequence[int] = (0, 1, 2), p_axis: float = 0.5, p: float = 1.0) -> None:
         super().__init__(p)
-        self.axes, self.p_axis = tuple(axes), p_axis
+        self.axes, self.p_axis = tuple(axes), _probability(p_axis, "p_axis")
 
     def apply(self, image: np.ndarray, label: Optional[np.ndarray], rng: np.random.Generator) -> Pair:
         img, squeeze = _channels(image)
@@ -239,7 +248,9 @@ class BrightnessContrast(Transform):
                  p_contrast: float = 0.15, preserve_range: bool = True, p: float = 1.0) -> None:
         super().__init__(p)
         self.brightness, self.contrast = brightness, contrast
-        self.p_brightness, self.p_contrast, self.preserve_range = p_brightness, p_contrast, preserve_range
+        self.p_brightness = _probability(p_brightness, "p_brightness")
+        self.p_contrast = _probability(p_contrast, "p_contrast")
+        self.preserve_range = preserve_range
 
     def apply(self, image, label, rng):
         out = image.astype(np.float32, copy=True)
