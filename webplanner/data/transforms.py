@@ -12,6 +12,7 @@ Gaussian blur 0.2, brightness 0.15, contrast 0.15, inverted gamma 0.1, gamma 0.3
 """
 from __future__ import annotations
 
+from numbers import Integral
 from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -19,6 +20,23 @@ from scipy import ndimage as ndi
 
 Range = Tuple[float, float]
 Pair = Tuple[np.ndarray, Optional[np.ndarray]]
+
+def _probability(value, name):
+    value = float(value)
+    if not np.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError(f"{name} must be finite and in [0, 1]")
+    return value
+
+
+
+
+
+def _range(value, name, minimum=None, strict=False):
+    values = (float(value),) * 2 if np.isscalar(value) else tuple(map(float, value))
+    if (len(values) != 2 or not np.isfinite(values).all() or values[0] > values[1]
+            or (minimum is not None and (values[0] <= minimum if strict else values[0] < minimum))):
+        raise ValueError(f"{name} must be a finite ordered range with valid bounds")
+    return values
 
 
 def _channels(image: np.ndarray) -> Tuple[np.ndarray, bool]:
@@ -28,6 +46,22 @@ def _channels(image: np.ndarray) -> Tuple[np.ndarray, bool]:
     if image.ndim == 4:
         return image, False
     raise ValueError(f"expected a 3D or channel-first 4D image, got shape {image.shape}")
+
+
+
+
+def _patch_dimensions(size):
+    values = tuple(size)
+    if len(values) != 3 or any(isinstance(n, (bool, np.bool_)) or not isinstance(n, Integral) or n <= 0 for n in values):
+        raise ValueError("patch_size must contain three positive integer dimensions")
+    return tuple(map(int, values))
+
+
+def _spatial_inputs(image, label):
+    img, squeeze = _channels(image)
+    if not all(img.shape) or (label is not None and label.shape != img.shape[1:]):
+        raise ValueError("spatial transforms require non-empty aligned image and label grids")
+    return img, squeeze
 
 
 def _uniform(rng: np.random.Generator, r: Union[float, Range]) -> float:
@@ -51,7 +85,7 @@ class Transform:
     """Base class: applies :meth:`apply` with probability ``p``."""
 
     def __init__(self, p: float = 1.0) -> None:
-        self.p = float(p)
+        self.p = _probability(p, "p")
 
     def __call__(self, image: np.ndarray, label: Optional[np.ndarray], rng: np.random.Generator) -> Pair:
         if self.p < 1.0 and rng.random() >= self.p:
@@ -109,18 +143,23 @@ class SpatialTransform(Transform):
         super().__init__(p)
         if rotation_deg is not None and np.isscalar(rotation_deg):
             rotation_deg = [(-float(rotation_deg), float(rotation_deg))] * 3
-        self.rotation_deg = None if rotation_deg is None else [tuple(map(float, r)) for r in rotation_deg]
+        self.rotation_deg = None if rotation_deg is None else [_range(r, "rotation_deg") for r in rotation_deg]
         if self.rotation_deg is not None and len(self.rotation_deg) != 3:
             raise ValueError("rotation_deg needs one range per axis (z, y, x)")
-        self.scale_range = scale_range
+        self.scale_range = None if scale_range is None else _range(scale_range, "scale_range", 0, strict=True)
         self.elastic = elastic
-        self.elastic_alpha, self.elastic_sigma = elastic_alpha, elastic_sigma
-        self.p_rotation, self.p_scale, self.p_elastic = p_rotation, p_scale, p_elastic
-        self.patch_size = None if patch_size is None else tuple(int(s) for s in patch_size)
-        self.order_image, self.mode = order_image, mode
+        self.elastic_alpha = _range(elastic_alpha, "elastic_alpha", 0)
+        self.elastic_sigma = _range(elastic_sigma, "elastic_sigma", 0)
+        self.p_rotation = _probability(p_rotation, "p_rotation")
+        self.p_scale = _probability(p_scale, "p_scale")
+        self.p_elastic = _probability(p_elastic, "p_elastic")
+        self.patch_size = None if patch_size is None else _patch_dimensions(patch_size)
+        if isinstance(order_image, (bool, np.bool_)) or not isinstance(order_image, Integral) or not 0 <= order_image <= 5:
+            raise ValueError("order_image must be an integer from 0 to 5")
+        self.order_image, self.mode = int(order_image), mode
 
     def apply(self, image: np.ndarray, label: Optional[np.ndarray], rng: np.random.Generator) -> Pair:
-        img, squeeze = _channels(image)
+        img, squeeze = _spatial_inputs(image, label)
         in_shape = np.asarray(img.shape[1:])
         out_shape = tuple(self.patch_size) if self.patch_size is not None else tuple(in_shape)
 
@@ -190,10 +229,13 @@ class Mirror(Transform):
 
     def __init__(self, axes: Sequence[int] = (0, 1, 2), p_axis: float = 0.5, p: float = 1.0) -> None:
         super().__init__(p)
-        self.axes, self.p_axis = tuple(axes), p_axis
+        axes = tuple(axes)
+        if len(set(axes)) != len(axes) or any(isinstance(a, (bool, np.bool_)) or not isinstance(a, Integral) or a not in (0, 1, 2) for a in axes):
+            raise ValueError("mirror axes must be distinct spatial axis integers 0, 1 or 2")
+        self.axes, self.p_axis = axes, _probability(p_axis, "p_axis")
 
     def apply(self, image: np.ndarray, label: Optional[np.ndarray], rng: np.random.Generator) -> Pair:
-        img, squeeze = _channels(image)
+        img, squeeze = _spatial_inputs(image, label)
         flip = [a for a in self.axes if rng.random() < self.p_axis]
         if not flip:
             return image, label
@@ -206,16 +248,20 @@ class Mirror(Transform):
 # --------------------------------------------------------------------------------------------------------------------
 # intensity transforms (image only)
 # --------------------------------------------------------------------------------------------------------------------
+def _intensity_dtype(image):
+    return np.float32 if image.dtype.kind in "biu" else image.dtype
+
+
 class GaussianNoise(Transform):
     """Additive Gaussian noise; the variance is drawn from ``variance``."""
 
     def __init__(self, variance: Range = (0.0, 0.1), p: float = 0.1) -> None:
         super().__init__(p)
-        self.variance = variance
+        self.variance = _range(variance, "variance", 0)
 
     def apply(self, image, label, rng):
         sd = np.sqrt(_uniform(rng, self.variance))
-        return (image + rng.normal(0.0, sd, image.shape)).astype(image.dtype, copy=False), label
+        return (image + rng.normal(0.0, sd, image.shape)).astype(_intensity_dtype(image), copy=False), label
 
 
 class GaussianBlur(Transform):
@@ -223,12 +269,12 @@ class GaussianBlur(Transform):
 
     def __init__(self, sigma: Range = (0.5, 1.0), per_axis: bool = True, p: float = 0.2) -> None:
         super().__init__(p)
-        self.sigma, self.per_axis = sigma, per_axis
+        self.sigma, self.per_axis = _range(sigma, "sigma", 0), per_axis
 
     def apply(self, image, label, rng):
         img, squeeze = _channels(image)
         s = [_uniform(rng, self.sigma) for _ in range(3)] if self.per_axis else [_uniform(rng, self.sigma)] * 3
-        out = np.stack([ndi.gaussian_filter(c, s) for c in img]).astype(image.dtype, copy=False)
+        out = np.stack([ndi.gaussian_filter(c.astype(_intensity_dtype(image), copy=False), s) for c in img]).astype(_intensity_dtype(image), copy=False)
         return (out[0] if squeeze else out), label
 
 
@@ -238,8 +284,11 @@ class BrightnessContrast(Transform):
     def __init__(self, brightness: Range = (0.75, 1.25), contrast: Range = (0.75, 1.25), p_brightness: float = 0.15,
                  p_contrast: float = 0.15, preserve_range: bool = True, p: float = 1.0) -> None:
         super().__init__(p)
-        self.brightness, self.contrast = brightness, contrast
-        self.p_brightness, self.p_contrast, self.preserve_range = p_brightness, p_contrast, preserve_range
+        self.brightness = _range(brightness, "brightness", 0)
+        self.contrast = _range(contrast, "contrast", 0)
+        self.p_brightness = _probability(p_brightness, "p_brightness")
+        self.p_contrast = _probability(p_contrast, "p_contrast")
+        self.preserve_range = preserve_range
 
     def apply(self, image, label, rng):
         out = image.astype(np.float32, copy=True)
@@ -250,7 +299,7 @@ class BrightnessContrast(Transform):
             out = (out - mean) * _uniform(rng, self.contrast) + mean
             if self.preserve_range:
                 out = np.clip(out, lo, hi)
-        return out.astype(image.dtype, copy=False), label
+        return out.astype(_intensity_dtype(image), copy=False), label
 
 
 class Gamma(Transform):
@@ -259,7 +308,8 @@ class Gamma(Transform):
     def __init__(self, gamma_range: Range = (0.7, 1.5), invert: bool = False, retain_stats: bool = True,
                  p: float = 0.3) -> None:
         super().__init__(p)
-        self.gamma_range, self.invert, self.retain_stats = gamma_range, invert, retain_stats
+        self.gamma_range = _range(gamma_range, "gamma_range", 0, strict=True)
+        self.invert, self.retain_stats = invert, retain_stats
 
     def apply(self, image, label, rng):
         x = image.astype(np.float32, copy=True)
@@ -278,7 +328,7 @@ class Gamma(Transform):
             x = (x - x.mean()) / max(x.std(), 1e-7) * sd + mean
         if self.invert:
             x = -x
-        return x.astype(image.dtype, copy=False), label
+        return x.astype(_intensity_dtype(image), copy=False), label
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -310,6 +360,11 @@ def enlarged_size(patch_size: Sequence[int], rotation_deg: Union[float, Sequence
     """
     if np.isscalar(rotation_deg):
         rotation_deg = [(-float(rotation_deg), float(rotation_deg))] * 3
+    if len(rotation_deg) != 3:
+        raise ValueError("rotation_deg needs one range per axis (z, y, x)")
+    rotation_deg = [_range(r, "rotation_deg") for r in rotation_deg]
+    scale_range = None if scale_range is None else _range(scale_range, "scale_range", 0, strict=True)
+    patch_size = _patch_dimensions(patch_size)
     half = (np.asarray(patch_size, float) - 1) / 2.0
     corners = np.array(np.meshgrid(*[[-h, h] for h in half], indexing="ij")).reshape(3, -1)
     angles = [np.deg2rad(max(abs(lo), abs(hi))) for lo, hi in rotation_deg]
