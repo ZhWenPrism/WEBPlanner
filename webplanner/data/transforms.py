@@ -248,6 +248,10 @@ class Mirror(Transform):
 # --------------------------------------------------------------------------------------------------------------------
 # intensity transforms (image only)
 # --------------------------------------------------------------------------------------------------------------------
+def _intensity_dtype(image):
+    return np.float32 if image.dtype.kind in "biu" else image.dtype
+
+
 class GaussianNoise(Transform):
     """Additive Gaussian noise; the variance is drawn from ``variance``."""
 
@@ -257,7 +261,7 @@ class GaussianNoise(Transform):
 
     def apply(self, image, label, rng):
         sd = np.sqrt(_uniform(rng, self.variance))
-        return (image + rng.normal(0.0, sd, image.shape)).astype(image.dtype, copy=False), label
+        return (image + rng.normal(0.0, sd, image.shape)).astype(_intensity_dtype(image), copy=False), label
 
 
 class GaussianBlur(Transform):
@@ -270,7 +274,7 @@ class GaussianBlur(Transform):
     def apply(self, image, label, rng):
         img, squeeze = _channels(image)
         s = [_uniform(rng, self.sigma) for _ in range(3)] if self.per_axis else [_uniform(rng, self.sigma)] * 3
-        out = np.stack([ndi.gaussian_filter(c, s) for c in img]).astype(image.dtype, copy=False)
+        out = np.stack([ndi.gaussian_filter(c.astype(_intensity_dtype(image), copy=False), s) for c in img]).astype(_intensity_dtype(image), copy=False)
         return (out[0] if squeeze else out), label
 
 
@@ -295,7 +299,7 @@ class BrightnessContrast(Transform):
             out = (out - mean) * _uniform(rng, self.contrast) + mean
             if self.preserve_range:
                 out = np.clip(out, lo, hi)
-        return out.astype(image.dtype, copy=False), label
+        return out.astype(_intensity_dtype(image), copy=False), label
 
 
 class Gamma(Transform):
@@ -324,7 +328,7 @@ class Gamma(Transform):
             x = (x - x.mean()) / max(x.std(), 1e-7) * sd + mean
         if self.invert:
             x = -x
-        return x.astype(image.dtype, copy=False), label
+        return x.astype(_intensity_dtype(image), copy=False), label
 
 
 # --------------------------------------------------------------------------------------------------------------------
