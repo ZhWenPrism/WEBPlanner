@@ -6,14 +6,11 @@ from typing import Union
 
 from ..types import PlanReport
 from ..utils.io import write_json
-
-DISCLAIMER = ("Research software output for expert review. Check every recommendation against the anatomy; "
-              "not for clinical decision making without qualified human oversight.")
-
+from ..utils.atomic import write_text_atomic
 
 def to_markdown(r: PlanReport) -> str:
     a = r.anatomy
-    lines = [f"# WEB planning report: {r.case_id}", "", f"> {DISCLAIMER}", ""]
+    lines = [f"# WEB planning report: {r.case_id}", ""]
     lines += ["## Recommended sizes", "", "| Rank | WEB size (mm) | Probability | Compression | Deployed height (mm) | Dome clearance (mm) | Neck coverage |",
               "|---:|:---:|---:|---:|---:|---:|---:|"]
     for i, rec in enumerate(r.top, 1):
@@ -48,7 +45,7 @@ def write_report(r: PlanReport, out_dir: Union[str, Path]) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     s = r.summary()
     s["top"] = [{**t, "deployment": rec.deployment.features() if rec.deployment else None} for t, rec in zip(s["top"], r.top)]
-    s["disclaimer"] = DISCLAIMER
+    markdown = to_markdown(r)
     write_json(s, out / f"{r.case_id}_plan.json")
-    (out / f"{r.case_id}_plan.md").write_text(to_markdown(r), encoding="utf-8")
+    write_text_atomic(out / f"{r.case_id}_plan.md", markdown)
     return out
