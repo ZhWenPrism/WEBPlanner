@@ -38,6 +38,13 @@ def to_markdown(r: PlanReport) -> str:
 
 def write_report(r: PlanReport, out_dir: Union[str, Path]) -> Path:
     out = Path(out_dir)
+    case_id = r.case_id
+    if (not isinstance(case_id, str) or not case_id.strip() or case_id in (".", "..")
+            or any(char in case_id for char in '/\\\x00\r\n:*?"<>|')):
+        raise ValueError("case_id must be a non-empty filename component")
+    destinations = [out / f"{case_id}_plan.{suffix}" for suffix in ("json", "md")]
+    if any(path.resolve().parent != out.resolve() for path in destinations):
+        raise ValueError("report files must remain inside the output directory")
     out.mkdir(parents=True, exist_ok=True)
     s = r.summary()
     s["top"] = [{**t, "deployment": rec.deployment.features() if rec.deployment else None} for t, rec in zip(s["top"], r.top)]
