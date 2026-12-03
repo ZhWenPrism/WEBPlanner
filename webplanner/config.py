@@ -119,11 +119,44 @@ def _merge(dc: Any, values: Dict[str, Any]) -> Any:
     return dc
 
 
+class _ConfigLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        keys = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                if key in keys:
+                    raise ValueError(f"duplicate configuration key: {key!r}")
+                keys.add(key)
+            except TypeError as exc:
+                raise ValueError("configuration keys must be hashable") from exc
+        return super().construct_mapping(node, deep=deep)
+
+
+def _read_yaml(text):
+    value = yaml.load(text, Loader=_ConfigLoader)
+
+    def check(node, active):
+        if not isinstance(node, (dict, list)):
+            return
+        if id(node) in active:
+            raise ValueError("configuration must not contain recursive aliases")
+        active.add(id(node))
+        for child in node.values() if isinstance(node, dict) else node:
+            check(child, active)
+        active.remove(id(node))
+
+    check(value, set())
+    return value
+
+
 def _load_yaml_with_bases(path: Path, stack: tuple[Path, ...] = ()) -> Dict[str, Any]:
     path = path.resolve()
     if path in stack:
         raise ValueError("cyclic configuration defaults: " + " -> ".join(str(p) for p in (*stack, path)))
-    d = yaml.safe_load(path.read_text(encoding="utf-8"))
+    d = _read_yaml(path.read_text(encoding="utf-8"))
     if d is None:
         return {}
     if not isinstance(d, dict):
@@ -156,7 +189,7 @@ def parse_overrides(overrides: Sequence[str]) -> Dict[str, Any]:
             node = node.setdefault(p, {})
             if not isinstance(node, dict):
                 raise ValueError(f"override {item!r} traverses a non-mapping value")
-        node[parts[-1]] = yaml.safe_load(raw)
+        node[parts[-1]] = _read_yaml(raw)
     return out
 
 
