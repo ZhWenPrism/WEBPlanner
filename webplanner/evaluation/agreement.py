@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import warnings
+from numbers import Real
 from typing import NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -208,17 +209,36 @@ def kappa_from_table(table: np.ndarray, w: np.ndarray) -> Tuple[float, float]:
     return float(kappa), float(max(var, 0.0))
 
 
+def _missing_rating(value) -> bool:
+    if value is None or (isinstance(value, Real) and not np.isfinite(value)):
+        return True
+    try:
+        return bool(value != value)
+    except (TypeError, ValueError):
+        return True
+
+
+def _category_index(categories):
+    if any(_missing_rating(value) for value in categories):
+        raise ValueError("categories must not contain missing or non-finite labels")
+    try:
+        index = {value: i for i, value in enumerate(categories)}
+    except TypeError as exc:
+        raise ValueError("categories must contain hashable labels") from exc
+    if len(index) != len(categories):
+        raise ValueError("categories must contain unique labels")
+    return index
+
+
 def _codes(a: ArrayLike, b: ArrayLike, labels: Optional[Sequence]) -> Tuple[np.ndarray, np.ndarray, list]:
     x, y = np.asarray(a), np.asarray(b)
     if x.shape != y.shape or x.ndim != 1:
         raise ValueError(f"a and b must be paired 1D label vectors, got {x.shape} and {y.shape}")
     for v, nm in ((x, "a"), (y, "b")):
-        if v.dtype.kind == "f" and np.isnan(v).any():
-            raise ValueError(f"{nm} contains missing labels")
-        if v.dtype == object and any(e is None for e in v):
+        if any(_missing_rating(e) for e in v):
             raise ValueError(f"{nm} contains missing labels")
     cats = list(labels) if labels is not None else list(np.unique(np.concatenate([x, y])))
-    index = {c: i for i, c in enumerate(cats)}
+    index = _category_index(cats)
     try:
         cx = np.array([index[v] for v in x.tolist()])
         cy = np.array([index[v] for v in y.tolist()])
@@ -282,10 +302,10 @@ def ratings_to_table(ratings: ArrayLike, categories: Optional[Sequence] = None) 
     if r.ndim != 2:
         raise ValueError(f"ratings must be (n_subjects, n_raters), got shape {r.shape}")
     flat = r.ravel().tolist()
-    if any(v is None or (isinstance(v, float) and np.isnan(v)) for v in flat):
+    if any(_missing_rating(v) for v in flat):
         raise ValueError("ratings contain missing values; Fleiss' kappa needs every subject rated by every rater")
     cats = list(categories) if categories is not None else sorted(set(flat), key=lambda v: (str(type(v)), v))
-    index = {c: i for i, c in enumerate(cats)}
+    index = _category_index(cats)
     try:
         codes = np.array([index[v] for v in flat]).reshape(r.shape)
     except KeyError as exc:
@@ -299,10 +319,12 @@ def ratings_to_table(ratings: ArrayLike, categories: Optional[Sequence] = None) 
 def fleiss_components(table: np.ndarray) -> Tuple[np.ndarray, np.ndarray, int]:
     """Per-subject observed agreement ``P_i`` and category shares ``n_ij / m`` of a count table with ``m`` raters."""
     t = np.asarray(table, float)
+    if t.ndim != 2 or not t.shape[0] or not t.shape[1]:
+        raise ValueError("table must be a non-empty subjects by categories matrix")
+    if not np.isfinite(t).all() or np.any(t < 0) or np.any(t != np.floor(t)):
+        raise ValueError("table must contain finite non-negative integer rating counts")
     m_i = t.sum(axis=1)
-    if t.ndim != 2 or t.shape[0] == 0:
-        raise ValueError("table must be (n_subjects, n_categories) with at least one subject")
-    if not np.allclose(m_i, m_i[0]):
+    if not np.isfinite(m_i).all() or np.any(m_i != m_i[0]):
         raise ValueError("every subject must be rated by the same number of raters")
     m = int(round(m_i[0]))
     if m < 2:

@@ -7,9 +7,11 @@ Example::
 from __future__ import annotations
 
 import copy
+from math import isfinite
+from numbers import Integral, Real
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union, get_args, get_origin, get_type_hints
 
 import yaml
 
@@ -102,7 +104,25 @@ class Config:
         return path
 
 
+def _typed_value(value, annotation, name):
+    if get_origin(annotation) is list:
+        if not isinstance(value, list):
+            raise ValueError(f"configuration {name} must be a list")
+        return [_typed_value(item, get_args(annotation)[0], f"{name}[{i}]")
+                for i, item in enumerate(value)]
+    if annotation is bool and isinstance(value, bool):
+        return value
+    if annotation is str and isinstance(value, str):
+        return value
+    if annotation is int and isinstance(value, Integral) and not isinstance(value, bool):
+        return int(value)
+    if annotation is float and isinstance(value, Real) and not isinstance(value, bool) and isfinite(value):
+        return float(value)
+    raise ValueError(f"configuration {name} must match its declared {annotation.__name__} type")
+
+
 def _merge(dc: Any, values: Dict[str, Any]) -> Any:
+    hints = get_type_hints(type(dc))
     for f in fields(dc):
         if f.name not in values:
             continue
@@ -112,18 +132,51 @@ def _merge(dc: Any, values: Dict[str, Any]) -> Any:
                 raise ValueError(f"configuration section {f.name!r} must be a mapping")
             _merge(cur, new)
         else:
-            setattr(dc, f.name, new)
+            setattr(dc, f.name, _typed_value(new, hints[f.name], f"{type(dc).__name__}.{f.name}"))
     unknown = set(values) - {f.name for f in fields(dc)}
     if unknown:
         raise KeyError(f"unknown configuration keys in {type(dc).__name__}: {sorted(unknown)}")
     return dc
 
 
+class _ConfigLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        keys = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                if key in keys:
+                    raise ValueError(f"duplicate configuration key: {key!r}")
+                keys.add(key)
+            except TypeError as exc:
+                raise ValueError("configuration keys must be hashable") from exc
+        return super().construct_mapping(node, deep=deep)
+
+
+def _read_yaml(text):
+    value = yaml.load(text, Loader=_ConfigLoader)
+
+    def check(node, active):
+        if not isinstance(node, (dict, list)):
+            return
+        if id(node) in active:
+            raise ValueError("configuration must not contain recursive aliases")
+        active.add(id(node))
+        for child in node.values() if isinstance(node, dict) else node:
+            check(child, active)
+        active.remove(id(node))
+
+    check(value, set())
+    return value
+
+
 def _load_yaml_with_bases(path: Path, stack: tuple[Path, ...] = ()) -> Dict[str, Any]:
     path = path.resolve()
     if path in stack:
         raise ValueError("cyclic configuration defaults: " + " -> ".join(str(p) for p in (*stack, path)))
-    d = yaml.safe_load(path.read_text(encoding="utf-8"))
+    d = _read_yaml(path.read_text(encoding="utf-8"))
     if d is None:
         return {}
     if not isinstance(d, dict):
@@ -156,7 +209,7 @@ def parse_overrides(overrides: Sequence[str]) -> Dict[str, Any]:
             node = node.setdefault(p, {})
             if not isinstance(node, dict):
                 raise ValueError(f"override {item!r} traverses a non-mapping value")
-        node[parts[-1]] = yaml.safe_load(raw)
+        node[parts[-1]] = _read_yaml(raw)
     return out
 
 

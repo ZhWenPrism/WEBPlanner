@@ -12,7 +12,6 @@ from __future__ import annotations
 import csv
 import dataclasses
 import math
-import os
 import time
 from dataclasses import asdict, dataclass, field
 from numbers import Integral
@@ -28,6 +27,7 @@ from ..data.dataset import PatchDataset, collate, infinite_loader
 from ..data.transforms import default_pipeline, enlarged_size
 from ..types import LABELS, Volume
 from ..utils.io import write_json
+from ..utils.atomic import staged_path
 from ..utils.repro import environment, get_logger, seed_everything
 from .inference import SlidingWindowPredictor, predict_volume
 from .losses import DeepSupervisionLoss, DiceCELoss
@@ -231,9 +231,8 @@ class SegmentationTrainer:
                  "scaler": self.scaler.state_dict(), "epoch": self.epoch, "ema": self.ema, "best_ema": self.best_ema,
                  "best_epoch": self.best_epoch, "history": self.history, "config": self.config.to_dict(),
                  "environment": _environment()}
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        torch.save(state, tmp)
-        os.replace(tmp, path)
+        with staged_path(path) as temporary:
+            torch.save(state, temporary)
         return path
 
     def load_checkpoint(self, path: Union[str, Path], weights_only: bool = False) -> Dict[str, Any]:
