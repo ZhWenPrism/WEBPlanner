@@ -7,9 +7,11 @@ Example::
 from __future__ import annotations
 
 import copy
+from math import isfinite
+from numbers import Integral, Real
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union, get_args, get_origin, get_type_hints
 
 import yaml
 
@@ -102,7 +104,25 @@ class Config:
         return path
 
 
+def _typed_value(value, annotation, name):
+    if get_origin(annotation) is list:
+        if not isinstance(value, list):
+            raise ValueError(f"configuration {name} must be a list")
+        return [_typed_value(item, get_args(annotation)[0], f"{name}[{i}]")
+                for i, item in enumerate(value)]
+    if annotation is bool and isinstance(value, bool):
+        return value
+    if annotation is str and isinstance(value, str):
+        return value
+    if annotation is int and isinstance(value, Integral) and not isinstance(value, bool):
+        return int(value)
+    if annotation is float and isinstance(value, Real) and not isinstance(value, bool) and isfinite(value):
+        return float(value)
+    raise ValueError(f"configuration {name} must match its declared {annotation.__name__} type")
+
+
 def _merge(dc: Any, values: Dict[str, Any]) -> Any:
+    hints = get_type_hints(type(dc))
     for f in fields(dc):
         if f.name not in values:
             continue
@@ -112,7 +132,7 @@ def _merge(dc: Any, values: Dict[str, Any]) -> Any:
                 raise ValueError(f"configuration section {f.name!r} must be a mapping")
             _merge(cur, new)
         else:
-            setattr(dc, f.name, new)
+            setattr(dc, f.name, _typed_value(new, hints[f.name], f"{type(dc).__name__}.{f.name}"))
     unknown = set(values) - {f.name for f in fields(dc)}
     if unknown:
         raise KeyError(f"unknown configuration keys in {type(dc).__name__}: {sorted(unknown)}")
