@@ -299,10 +299,12 @@ def ratings_to_table(ratings: ArrayLike, categories: Optional[Sequence] = None) 
 def fleiss_components(table: np.ndarray) -> Tuple[np.ndarray, np.ndarray, int]:
     """Per-subject observed agreement ``P_i`` and category shares ``n_ij / m`` of a count table with ``m`` raters."""
     t = np.asarray(table, float)
+    if t.ndim != 2 or not t.shape[0] or not t.shape[1]:
+        raise ValueError("table must be a non-empty subjects by categories matrix")
+    if not np.isfinite(t).all() or np.any(t < 0) or np.any(t != np.floor(t)):
+        raise ValueError("table must contain finite non-negative integer rating counts")
     m_i = t.sum(axis=1)
-    if t.ndim != 2 or t.shape[0] == 0:
-        raise ValueError("table must be (n_subjects, n_categories) with at least one subject")
-    if not np.allclose(m_i, m_i[0]):
+    if not np.isfinite(m_i).all() or np.any(m_i != m_i[0]):
         raise ValueError("every subject must be rated by the same number of raters")
     m = int(round(m_i[0]))
     if m < 2:
