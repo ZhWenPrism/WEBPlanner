@@ -10,13 +10,14 @@ clinical or research use.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-import yaml
 
+from ..config import _read_yaml
 from ..types import DeviceSize
 
 Bin = Tuple[float, float, float]   # (lower bound, upper bound, device value), bounds in mm, inclusive at 0.1 mm
@@ -50,15 +51,23 @@ class Catalogue:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Catalogue":
+        if not isinstance(d, Mapping) or not isinstance(d.get("heights"), Mapping):
+            raise ValueError("catalogue must be a mapping with a heights mapping")
+        heights = {}
+        for key, values in d["heights"].items():
+            width = float(key)
+            if width in heights:
+                raise ValueError("catalogue width keys must remain unique after numeric conversion")
+            heights[width] = sorted(float(h) for h in values)
         return cls(name=d["name"], width_bins=[tuple(map(float, b)) for b in d["width_bins"]],
                    height_bins=[tuple(map(float, b)) for b in d["height_bins"]],
-                   heights={float(k): sorted(float(h) for h in v) for k, v in d["heights"].items()},
+                   heights=heights,
                    microcatheter=[(float(w), str(n)) for w, n in d.get("microcatheter", [])])
 
     @classmethod
     def from_yaml(cls, path: Union[str, Path]) -> "Catalogue":
         with open(path, "r", encoding="utf-8") as fh:
-            return cls.from_dict(yaml.safe_load(fh))
+            return cls.from_dict(_read_yaml(fh.read()))
 
     def to_dict(self) -> dict:
         return {"name": self.name, "width_bins": [list(b) for b in self.width_bins],
