@@ -24,6 +24,7 @@ from ..device.catalogue import Catalogue
 from ..device.deployment import DeploymentConfig, VirtualDeployer, deploy_catalogue
 from ..device.sizing_chart import chart_from_morphometry
 from ..ranking import ConditionalLogit, FeatureBuilder, ReviewFlag, SacImageScorer
+from ..ranking.conditional_logit import validate_top_k
 from ..types import CaseRecord, PlanReport, Recommendation, Volume
 from ..utils.io import read_json, write_json
 
@@ -51,7 +52,7 @@ class WEBPlanner:
         self.deployer = deployer or VirtualDeployer()
         self.builder = builder or FeatureBuilder(self.catalogue)
         self.image_scorer, self.segmenter = image_scorer, segmenter
-        self.thresholds, self.top_k = thresholds, int(top_k)
+        self.thresholds, self.top_k = thresholds, validate_top_k(top_k)
 
     # ---------------------------------------------------------------- planning
     def segment(self, image: Volume) -> Volume:
@@ -126,7 +127,7 @@ class WEBPlanner:
             with open(p / "image_scorer.pkl", "rb") as fh:
                 scorer = pickle.load(fh)
         return cls(ConditionalLogit.load(p / "ranker.json"), ReviewFlag.load(p / "review_flag.json"), cat, deployer, builder,
-                   scorer, segmenter, top_k=int(feat.get("top_k", 3)))
+                   scorer, segmenter, top_k=feat.get("top_k", 3))
 
 
 def checkpoint_segmenter(checkpoints: Sequence[Union[str, Path]], patch_size: Sequence[int] = (128, 128, 128),
