@@ -11,8 +11,8 @@ preprocessor. SHA-256 checksums are written at lock time and verified at load ti
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
-import json
 import pickle
 from dataclasses import asdict, fields
 from pathlib import Path
@@ -24,6 +24,7 @@ from ..device.catalogue import Catalogue
 from ..device.deployment import DeploymentConfig, VirtualDeployer, deploy_catalogue
 from ..device.sizing_chart import chart_from_morphometry
 from ..ranking import ConditionalLogit, FeatureBuilder, ReviewFlag, SacImageScorer
+from ..ranking.conditional_logit import validate_top_k
 from ..types import CaseRecord, PlanReport, Recommendation, Volume
 from ..utils.io import read_json, write_json
 
@@ -51,7 +52,7 @@ class WEBPlanner:
         self.deployer = deployer or VirtualDeployer()
         self.builder = builder or FeatureBuilder(self.catalogue)
         self.image_scorer, self.segmenter = image_scorer, segmenter
-        self.thresholds, self.top_k = thresholds, int(top_k)
+        self.thresholds, self.top_k = thresholds, validate_top_k(top_k)
 
     # ---------------------------------------------------------------- planning
     def segment(self, image: Volume) -> Volume:
@@ -88,6 +89,8 @@ class WEBPlanner:
 
     # ---------------------------------------------------------------- locked model
     def lock(self, out_dir: Union[str, Path], extra: Optional[dict] = None) -> Path:
+        if extra is not None and (not isinstance(extra, Mapping) or set(extra) & {"name", "version", "files"}):
+            raise ValueError("extra model metadata must be a mapping without reserved name, version or files keys")
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         write_json(self.catalogue.to_dict(), out / "catalogue.json")
@@ -102,16 +105,30 @@ class WEBPlanner:
                 pickle.dump(self.image_scorer, fh)
             files.append("image_scorer.pkl")
         card = {"name": "WEBPlanner", "version": __version__, "files": {f: _sha256(out / f) for f in files}, **(extra or {})}
-        (out / "model_card.json").write_text(json.dumps(card, indent=2), encoding="utf-8")
+        write_json(card, out / "model_card.json")
         return out
 
     @classmethod
     def from_directory(cls, path: Union[str, Path], segmenter: Optional[Segmenter] = None, verify: bool = True) -> "WEBPlanner":
         p = Path(path)
         card = read_json(p / "model_card.json")
+        if not isinstance(card, Mapping) or not isinstance(card.get("files"), Mapping):
+            raise ValueError("model manifest must contain a files mapping")
+        listed = card["files"]
         if verify:
-            for f, digest in card["files"].items():
-                if _sha256(p / f) != digest:
+            if set(LOCK_FILES) - set(listed):
+                raise ValueError("model manifest is missing required artifact checksums")
+            root = p.resolve()
+            for f, digest in listed.items():
+                if (not isinstance(f, str) or not f or "\\" in f or ":" in f
+                        or Path(f).is_absolute() or ".." in Path(f).parts):
+                    raise ValueError("model manifest artifact paths must stay inside the locked directory")
+                artifact = (p / f).resolve()
+                if not artifact.is_relative_to(root):
+                    raise ValueError("model manifest artifact paths must stay inside the locked directory")
+                if not artifact.is_file():
+                    raise ValueError(f"model manifest artifact is missing: {f}")
+                if _sha256(artifact) != digest:
                     raise ValueError(f"checksum mismatch for {f}: the locked model was modified")
         cat = Catalogue.from_dict(read_json(p / "catalogue.json"))
         dcfg = read_json(p / "deployment.json")
@@ -122,11 +139,11 @@ class WEBPlanner:
         if builder.names != feat["names"]:
             raise ValueError("feature definition differs from the locked model")
         scorer = None
-        if (p / "image_scorer.pkl").exists():
+        if "image_scorer.pkl" in listed:
             with open(p / "image_scorer.pkl", "rb") as fh:
                 scorer = pickle.load(fh)
         return cls(ConditionalLogit.load(p / "ranker.json"), ReviewFlag.load(p / "review_flag.json"), cat, deployer, builder,
-                   scorer, segmenter, top_k=int(feat.get("top_k", 3)))
+                   scorer, segmenter, top_k=feat.get("top_k", 3))
 
 
 def checkpoint_segmenter(checkpoints: Sequence[Union[str, Path]], patch_size: Sequence[int] = (128, 128, 128),

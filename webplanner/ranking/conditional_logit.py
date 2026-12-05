@@ -90,6 +90,12 @@ def _softmax_masked(u: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return e / e.sum(axis=-1, keepdims=True)
 
 
+def validate_top_k(value) -> int:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < 1:
+        raise ValueError("top_k must be a positive integer")
+    return int(value)
+
+
 class ConditionalLogit:
     """L2-penalised conditional logit fitted with L-BFGS-B and an analytic gradient."""
 
@@ -189,6 +195,7 @@ class ConditionalLogit:
 
     def rank(self, cs: CandidateSet, k: int = 3) -> List[Tuple[DeviceSize, float]]:
         """The ``k`` most probable feasible sizes (ties in catalogue order)."""
+        k = validate_top_k(k)
         p = self.predict_proba(cs)
         order = [i for i in np.argsort(-p, kind="stable") if cs.feasible[i]][:k]
         return [(cs.sizes[i], float(p[i])) for i in order]
