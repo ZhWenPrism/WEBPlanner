@@ -11,8 +11,8 @@ preprocessor. SHA-256 checksums are written at lock time and verified at load ti
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
-import json
 import pickle
 from dataclasses import asdict, fields
 from pathlib import Path
@@ -89,6 +89,8 @@ class WEBPlanner:
 
     # ---------------------------------------------------------------- locked model
     def lock(self, out_dir: Union[str, Path], extra: Optional[dict] = None) -> Path:
+        if extra is not None and (not isinstance(extra, Mapping) or set(extra) & {"name", "version", "files"}):
+            raise ValueError("extra model metadata must be a mapping without reserved name, version or files keys")
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         write_json(self.catalogue.to_dict(), out / "catalogue.json")
@@ -103,7 +105,7 @@ class WEBPlanner:
                 pickle.dump(self.image_scorer, fh)
             files.append("image_scorer.pkl")
         card = {"name": "WEBPlanner", "version": __version__, "files": {f: _sha256(out / f) for f in files}, **(extra or {})}
-        (out / "model_card.json").write_text(json.dumps(card, indent=2), encoding="utf-8")
+        write_json(card, out / "model_card.json")
         return out
 
     @classmethod
