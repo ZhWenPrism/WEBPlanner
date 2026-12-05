@@ -112,9 +112,23 @@ class WEBPlanner:
     def from_directory(cls, path: Union[str, Path], segmenter: Optional[Segmenter] = None, verify: bool = True) -> "WEBPlanner":
         p = Path(path)
         card = read_json(p / "model_card.json")
+        if not isinstance(card, Mapping) or not isinstance(card.get("files"), Mapping):
+            raise ValueError("model manifest must contain a files mapping")
+        listed = card["files"]
         if verify:
-            for f, digest in card["files"].items():
-                if _sha256(p / f) != digest:
+            if set(LOCK_FILES) - set(listed):
+                raise ValueError("model manifest is missing required artifact checksums")
+            root = p.resolve()
+            for f, digest in listed.items():
+                if (not isinstance(f, str) or not f or "\\" in f or ":" in f
+                        or Path(f).is_absolute() or ".." in Path(f).parts):
+                    raise ValueError("model manifest artifact paths must stay inside the locked directory")
+                artifact = (p / f).resolve()
+                if not artifact.is_relative_to(root):
+                    raise ValueError("model manifest artifact paths must stay inside the locked directory")
+                if not artifact.is_file():
+                    raise ValueError(f"model manifest artifact is missing: {f}")
+                if _sha256(artifact) != digest:
                     raise ValueError(f"checksum mismatch for {f}: the locked model was modified")
         cat = Catalogue.from_dict(read_json(p / "catalogue.json"))
         dcfg = read_json(p / "deployment.json")
@@ -125,7 +139,7 @@ class WEBPlanner:
         if builder.names != feat["names"]:
             raise ValueError("feature definition differs from the locked model")
         scorer = None
-        if (p / "image_scorer.pkl").exists():
+        if "image_scorer.pkl" in listed:
             with open(p / "image_scorer.pkl", "rb") as fh:
                 scorer = pickle.load(fh)
         return cls(ConditionalLogit.load(p / "ranker.json"), ReviewFlag.load(p / "review_flag.json"), cat, deployer, builder,
