@@ -85,6 +85,30 @@ class TrainerConfig:
             value = getattr(self, name)
             if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
+            setattr(self, name, int(value))
+        for name, minimum in (("in_ch", 1), ("n_classes", 2), ("num_workers", 0), ("seed", 0)):
+            value = getattr(self, name)
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < minimum:
+                raise ValueError(f"{name} must be an integer at least {minimum}")
+            setattr(self, name, int(value))
+        patch = tuple(self.patch_size)
+        if len(patch) != 3 or any(isinstance(p, (bool, np.bool_)) or not isinstance(p, Integral) or p < 1
+                                  for p in patch):
+            raise ValueError("patch_size must contain three positive integers")
+        self.patch_size = tuple(map(int, patch))
+        for name in ("lr", "momentum", "weight_decay", "poly_exponent", "grad_clip",
+                     "weight_dice", "weight_ce", "ema_alpha", "foreground_oversample"):
+            value = getattr(self, name)
+            try:
+                valid = not isinstance(value, (bool, np.bool_)) and math.isfinite(value) and value >= 0
+            except TypeError:
+                valid = False
+            if (not valid or (name in ("lr", "poly_exponent", "grad_clip") and value == 0)
+                    or (name in ("ema_alpha", "foreground_oversample") and value > 1)):
+                raise ValueError(f"invalid {name} in trainer configuration")
+            setattr(self, name, float(value))
+        if self.nesterov and self.momentum == 0:
+            raise ValueError("nesterov requires positive momentum")
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -94,7 +118,7 @@ class TrainerConfig:
         names = {f.name for f in dataclasses.fields(cls)}
         kw = {k: v for k, v in d.items() if k in names}
         if "patch_size" in kw:
-            kw["patch_size"] = tuple(int(p) for p in kw["patch_size"])
+            kw["patch_size"] = tuple(kw["patch_size"])
         return cls(**kw)
 
 
