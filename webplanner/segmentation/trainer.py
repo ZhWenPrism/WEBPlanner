@@ -308,6 +308,8 @@ class SegmentationTrainer:
         cfg = self.config
         train_ds = self._as_dataset(train_dataset, train=True)
         val_ds = self._as_dataset(val_dataset, train=False) if val_dataset is not None else None
+        if len(train_ds) == 0 or (val_ds is not None and len(val_ds) == 0):
+            raise ValueError("training and supplied validation datasets must not be empty")
         self.out_dir.mkdir(parents=True, exist_ok=True)
         last, best = self.out_dir / "checkpoint_last.pt", self.out_dir / "checkpoint_best.pt"
         if cfg.resume and last.exists():
