@@ -149,8 +149,7 @@ class ConditionalLogit:
             scale = np.where(scale > 1e-12, scale, 1.0)
         else:
             mean, scale = np.zeros(p), np.ones(p)
-        self.mean_, self.scale_ = mean, scale
-        Xs = np.where(mask[..., None], self._transform(X), 0.0)
+        Xs = np.where(mask[..., None], (X - mean) / scale, 0.0)
         n = len(sets)
 
         def fun(b: np.ndarray) -> Tuple[float, np.ndarray]:
@@ -162,13 +161,16 @@ class ConditionalLogit:
             x0 = np.asarray(self.beta_, float).copy()
         res = minimize(fun, x0, jac=True, method="L-BFGS-B",
                        options={"maxiter": self.max_iter, "ftol": self.tol, "gtol": self.tol})
-        self.beta_ = np.asarray(res.x, float)
+        beta = np.array(res.x, dtype=float, copy=True)
+        objective = float(res.fun) * n
+        iterations, converged = int(res.nit), bool(res.success)
+        if beta.shape != (p,) or not np.isfinite(beta).all() or not np.isfinite(objective):
+            raise ValueError("optimizer must return finite coefficients and objective")
+        self.mean_, self.scale_ = mean, scale
+        self.beta_ = beta
         self.names_ = list(sets[0].names)
-        self.n_cases_ = n
-        self.n_iter_ = int(res.nit)
-        self.converged_ = bool(res.success)
-        self.n_added_chosen_ = int(n_added)
-        self.objective_ = float(res.fun) * n
+        self.n_cases_, self.n_iter_, self.converged_ = n, iterations, converged
+        self.n_added_chosen_, self.objective_ = int(n_added), objective
         if not res.success:
             warnings.warn(f"ConditionalLogit did not converge: {res.message}", stacklevel=2)
         return self

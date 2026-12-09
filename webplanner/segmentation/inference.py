@@ -98,8 +98,18 @@ class SlidingWindowPredictor:
                 with torch.autocast(device_type=self.device.type, enabled=self.amp):
                     out = model(xi)
                 if isinstance(out, (list, tuple)):
+                    if not out:
+                        raise ValueError("segmentation output must contain logits")
                     out = out[0]
-                p = torch.softmax(out.float(), dim=1)
+                if (not isinstance(out, torch.Tensor) or out.ndim != 5 or out.shape[0] != x.shape[0]
+                        or out.shape[1] < 1 or tuple(out.shape[2:]) != tuple(x.shape[2:])):
+                    raise ValueError("segmentation logits must align with batch rows and the input spatial grid")
+                logits = out.float()
+                if not torch.isfinite(logits).all():
+                    raise ValueError("segmentation logits must be finite")
+                if total is not None and out.shape != total.shape:
+                    raise ValueError("ensemble members must predict the same segmentation classes")
+                p = torch.softmax(logits, dim=1)
                 if dims:
                     p = torch.flip(p, dims)
                 total = p if total is None else total + p
@@ -136,6 +146,8 @@ class SlidingWindowPredictor:
             probs = self._predict_batch(x).to(acc_device)
             if acc is None:
                 acc = torch.zeros((probs.shape[1],) + tuple(int(t) for t in target), dtype=torch.float32, device=acc_device)
+            if probs.shape[1] != acc.shape[0]:
+                raise ValueError("window batches must predict the same segmentation classes")
             for w, p in zip(batch, probs):
                 acc[(slice(None),) + w] += p * weight
                 norm[w] += weight

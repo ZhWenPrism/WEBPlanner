@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import math
+import random
 import time
 from dataclasses import asdict, dataclass, field
 from numbers import Integral
@@ -85,6 +86,30 @@ class TrainerConfig:
             value = getattr(self, name)
             if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
+            setattr(self, name, int(value))
+        for name, minimum in (("in_ch", 1), ("n_classes", 2), ("num_workers", 0), ("seed", 0)):
+            value = getattr(self, name)
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < minimum:
+                raise ValueError(f"{name} must be an integer at least {minimum}")
+            setattr(self, name, int(value))
+        patch = tuple(self.patch_size)
+        if len(patch) != 3 or any(isinstance(p, (bool, np.bool_)) or not isinstance(p, Integral) or p < 1
+                                  for p in patch):
+            raise ValueError("patch_size must contain three positive integers")
+        self.patch_size = tuple(map(int, patch))
+        for name in ("lr", "momentum", "weight_decay", "poly_exponent", "grad_clip",
+                     "weight_dice", "weight_ce", "ema_alpha", "foreground_oversample"):
+            value = getattr(self, name)
+            try:
+                valid = not isinstance(value, (bool, np.bool_)) and math.isfinite(value) and value >= 0
+            except TypeError:
+                valid = False
+            if (not valid or (name in ("lr", "poly_exponent", "grad_clip") and value == 0)
+                    or (name in ("ema_alpha", "foreground_oversample") and value > 1)):
+                raise ValueError(f"invalid {name} in trainer configuration")
+            setattr(self, name, float(value))
+        if self.nesterov and self.momentum == 0:
+            raise ValueError("nesterov requires positive momentum")
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -94,7 +119,7 @@ class TrainerConfig:
         names = {f.name for f in dataclasses.fields(cls)}
         kw = {k: v for k, v in d.items() if k in names}
         if "patch_size" in kw:
-            kw["patch_size"] = tuple(int(p) for p in kw["patch_size"])
+            kw["patch_size"] = tuple(kw["patch_size"])
         return cls(**kw)
 
 
@@ -110,6 +135,20 @@ def _grad_scaler(enabled: bool):
         return torch.amp.GradScaler("cuda", enabled=enabled)
     except (AttributeError, TypeError):                  # older torch
         return torch.cuda.amp.GradScaler(enabled=enabled)
+
+
+def _capture_rng() -> Dict[str, Any]:
+    return {"python": random.getstate(), "numpy": np.random.get_state(),
+            "torch": torch.get_rng_state(),
+            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}
+
+
+def _restore_rng(state: Dict[str, Any]) -> None:
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"].cpu())
+    if state.get("cuda") is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all([value.cpu() for value in state["cuda"]])
 
 
 class SegmentationTrainer:
@@ -148,6 +187,7 @@ class SegmentationTrainer:
         self.best_ema = -math.inf
         self.best_epoch = -1
         self.history: List[Dict[str, float]] = []
+        self._resume_rng: Optional[Dict[str, Any]] = None
         self.logger = get_logger("webplanner.segmentation")
 
     # ---------------------------------------------------------------------------------------------------------------
@@ -230,7 +270,7 @@ class SegmentationTrainer:
         state = {"model": self.model.state_dict(), "optimizer": self.optimizer.state_dict(),
                  "scaler": self.scaler.state_dict(), "epoch": self.epoch, "ema": self.ema, "best_ema": self.best_ema,
                  "best_epoch": self.best_epoch, "history": self.history, "config": self.config.to_dict(),
-                 "environment": _environment()}
+                 "environment": _environment(), "rng_state": _capture_rng()}
         with staged_path(path) as temporary:
             torch.save(state, temporary)
         return path
@@ -247,6 +287,9 @@ class SegmentationTrainer:
             self.ema, self.best_ema = ckpt.get("ema"), float(ckpt.get("best_ema", -math.inf))
             self.best_epoch = int(ckpt.get("best_epoch", -1))
             self.history = list(ckpt.get("history", []))
+            self._resume_rng = ckpt.get("rng_state")
+            if self._resume_rng is not None:
+                _restore_rng(self._resume_rng)
         return ckpt
 
     @classmethod
@@ -284,6 +327,8 @@ class SegmentationTrainer:
         cfg = self.config
         train_ds = self._as_dataset(train_dataset, train=True)
         val_ds = self._as_dataset(val_dataset, train=False) if val_dataset is not None else None
+        if len(train_ds) == 0 or (val_ds is not None and len(val_ds) == 0):
+            raise ValueError("training and supplied validation datasets must not be empty")
         self.out_dir.mkdir(parents=True, exist_ok=True)
         last, best = self.out_dir / "checkpoint_last.pt", self.out_dir / "checkpoint_best.pt"
         if cfg.resume and last.exists():
@@ -296,6 +341,9 @@ class SegmentationTrainer:
         loader = infinite_loader(train_ds, cfg.batch_size, num_workers=cfg.num_workers, seed=cfg.seed,
                                  start=self.epoch * cfg.iterations_per_epoch * cfg.batch_size,
                                  pin_memory=self.device.type == "cuda")
+        if self._resume_rng is not None:
+            _restore_rng(self._resume_rng)
+            self._resume_rng = None
         names = self._class_names()
         for epoch in range(self.epoch, cfg.epochs):
             t0 = time.time()
