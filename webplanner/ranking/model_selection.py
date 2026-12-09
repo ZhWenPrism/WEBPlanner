@@ -7,6 +7,7 @@ every grid value; ties are broken towards the larger penalty.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -16,6 +17,16 @@ from .features import CandidateSet
 
 DEFAULT_GRID = np.logspace(-3, 2, 11)
 EPS = 1e-12
+
+
+def _group_vector(values, n_cases=None, name="groups") -> np.ndarray:
+    array = np.asarray(values, dtype=object)
+    if array.ndim != 1 or not array.size or (n_cases is not None and len(array) != n_cases):
+        raise ValueError(f"{name} must contain one identifier per candidate set")
+    if any(value is None or not str(value).strip()
+           or (isinstance(value, (float, np.floating)) and not np.isfinite(value)) for value in array):
+        raise ValueError(f"{name} must contain a non-missing identifier for every case")
+    return array.copy()
 
 
 def check_no_overlap(groups: Sequence[Any], train: np.ndarray, test: np.ndarray) -> None:
@@ -32,7 +43,10 @@ def group_kfold(groups: Sequence[Any], n_splits: int = 5, seed: int = 0) -> List
     Groups are permuted with ``seed``, ordered by size (largest first, stable) and each is assigned to the fold with
     the fewest cases, as in scikit-learn's ``GroupKFold`` but reproducibly shuffled and independent of its version.
     """
-    g = np.asarray(groups, dtype=object)
+    g = _group_vector(groups)
+    if isinstance(n_splits, (bool, np.bool_)) or not isinstance(n_splits, Integral):
+        raise ValueError("n_splits must be an integer")
+    n_splits = int(n_splits)
     uniq, inv, counts = np.unique(g.astype(str), return_inverse=True, return_counts=True)
     if n_splits < 2 or n_splits > len(uniq):
         raise ValueError(f"n_splits={n_splits} needs 2 <= n_splits <= number of groups ({len(uniq)})")
@@ -111,6 +125,7 @@ def select_l2(sets: Sequence[CandidateSet], chosen: ChosenLike, groups: Sequence
     top-1 and top-3 accuracy and the across-fold SD of the log loss for each grid value."""
     idx = resolve_chosen(sets, chosen)
     grid = _search_grid(grid, metric)
+    groups = _group_vector(groups, len(sets))
     splits = group_kfold(groups, n_splits, seed)
     proba: List[List[Optional[np.ndarray]]] = [[None] * len(sets) for _ in grid]
     fold_ll = np.zeros((len(grid), n_splits))
@@ -137,6 +152,7 @@ def cross_val_predict(sets: Sequence[CandidateSet], chosen: ChosenLike, groups: 
                       return_folds: bool = False):
     """Out-of-fold probability arrays (one per case, aligned with ``sets``) from patient-grouped folds."""
     idx = resolve_chosen(sets, chosen)
+    groups = _group_vector(groups, len(sets))
     splits = group_kfold(groups, n_splits, seed)
     proba: List[Optional[np.ndarray]] = [None] * len(sets)
     fold = np.full(len(sets), -1)
@@ -172,7 +188,7 @@ def nested_cv(sets: Sequence[CandidateSet], chosen: ChosenLike, groups: Sequence
     """Outer patient-grouped folds for prediction; ``l2`` selected by inner grouped CV on each outer training set."""
     idx = resolve_chosen(sets, chosen)
     grid = _search_grid(grid, metric)
-    g = np.asarray(groups, dtype=object)
+    g = _group_vector(groups, len(sets))
     outer = group_kfold(g, n_outer, seed)
     proba: List[Optional[np.ndarray]] = [None] * len(sets)
     fold = np.full(len(sets), -1)
@@ -196,10 +212,8 @@ def leave_one_centre_out(sets: Sequence[CandidateSet], chosen: ChosenLike, centr
     """Each centre in turn is the test set; ``l2`` is chosen by grouped CV on the other centres only."""
     idx = resolve_chosen(sets, chosen)
     grid = _search_grid(grid, metric)
-    c = np.asarray(centres, dtype=object)
-    g = np.asarray(groups, dtype=object)
-    if len(c) != len(sets) or len(g) != len(sets):
-        raise ValueError("centres and groups must have one entry per candidate set")
+    c = _group_vector(centres, len(sets), "centres")
+    g = _group_vector(groups, len(sets))
     names = sorted(set(c.tolist()), key=str)
     if len(names) < 2:
         raise ValueError("leave-one-centre-out needs at least two centres")
