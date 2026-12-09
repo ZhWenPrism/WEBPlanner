@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import math
+import random
 import time
 from dataclasses import asdict, dataclass, field
 from numbers import Integral
@@ -136,6 +137,20 @@ def _grad_scaler(enabled: bool):
         return torch.cuda.amp.GradScaler(enabled=enabled)
 
 
+def _capture_rng() -> Dict[str, Any]:
+    return {"python": random.getstate(), "numpy": np.random.get_state(),
+            "torch": torch.get_rng_state(),
+            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}
+
+
+def _restore_rng(state: Dict[str, Any]) -> None:
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"].cpu())
+    if state.get("cuda") is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all([value.cpu() for value in state["cuda"]])
+
+
 class SegmentationTrainer:
     """Train a segmentation network on patches and save checkpoints under ``config.out_dir``.
 
@@ -172,6 +187,7 @@ class SegmentationTrainer:
         self.best_ema = -math.inf
         self.best_epoch = -1
         self.history: List[Dict[str, float]] = []
+        self._resume_rng: Optional[Dict[str, Any]] = None
         self.logger = get_logger("webplanner.segmentation")
 
     # ---------------------------------------------------------------------------------------------------------------
@@ -254,7 +270,7 @@ class SegmentationTrainer:
         state = {"model": self.model.state_dict(), "optimizer": self.optimizer.state_dict(),
                  "scaler": self.scaler.state_dict(), "epoch": self.epoch, "ema": self.ema, "best_ema": self.best_ema,
                  "best_epoch": self.best_epoch, "history": self.history, "config": self.config.to_dict(),
-                 "environment": _environment()}
+                 "environment": _environment(), "rng_state": _capture_rng()}
         with staged_path(path) as temporary:
             torch.save(state, temporary)
         return path
@@ -271,6 +287,9 @@ class SegmentationTrainer:
             self.ema, self.best_ema = ckpt.get("ema"), float(ckpt.get("best_ema", -math.inf))
             self.best_epoch = int(ckpt.get("best_epoch", -1))
             self.history = list(ckpt.get("history", []))
+            self._resume_rng = ckpt.get("rng_state")
+            if self._resume_rng is not None:
+                _restore_rng(self._resume_rng)
         return ckpt
 
     @classmethod
@@ -322,6 +341,9 @@ class SegmentationTrainer:
         loader = infinite_loader(train_ds, cfg.batch_size, num_workers=cfg.num_workers, seed=cfg.seed,
                                  start=self.epoch * cfg.iterations_per_epoch * cfg.batch_size,
                                  pin_memory=self.device.type == "cuda")
+        if self._resume_rng is not None:
+            _restore_rng(self._resume_rng)
+            self._resume_rng = None
         names = self._class_names()
         for epoch in range(self.epoch, cfg.epochs):
             t0 = time.time()
