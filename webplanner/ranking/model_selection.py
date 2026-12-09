@@ -90,13 +90,27 @@ def _select(table: List[Dict[str, float]], metric: str) -> int:
     return int(min(range(len(table)), key=lambda i: key[i]))
 
 
+def _search_grid(grid, metric: str) -> List[float]:
+    if metric not in ("log_loss", "top1"):
+        raise ValueError("metric must be 'log_loss' or 'top1'")
+    try:
+        if isinstance(grid, (str, bytes)):
+            raise ValueError
+        values = np.asarray(list(grid), dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("l2 grid must be a non-empty finite non-negative vector") from exc
+    if values.ndim != 1 or not values.size or not np.isfinite(values).all() or np.any(values < 0):
+        raise ValueError("l2 grid must be a non-empty finite non-negative vector")
+    return values.tolist()
+
+
 def select_l2(sets: Sequence[CandidateSet], chosen: ChosenLike, groups: Sequence[Any], grid: Sequence[float] = DEFAULT_GRID,
               n_splits: int = 5, seed: int = 0, metric: str = "log_loss",
               model_kw: Optional[Dict[str, Any]] = None) -> Tuple[float, List[Dict[str, float]]]:
     """Choose ``l2`` by patient-grouped CV. Returns ``(best_l2, table)``; the table holds pooled out-of-fold log loss,
     top-1 and top-3 accuracy and the across-fold SD of the log loss for each grid value."""
     idx = resolve_chosen(sets, chosen)
-    grid = [float(v) for v in grid]
+    grid = _search_grid(grid, metric)
     splits = group_kfold(groups, n_splits, seed)
     proba: List[List[Optional[np.ndarray]]] = [[None] * len(sets) for _ in grid]
     fold_ll = np.zeros((len(grid), n_splits))
@@ -157,6 +171,7 @@ def nested_cv(sets: Sequence[CandidateSet], chosen: ChosenLike, groups: Sequence
               model_kw: Optional[Dict[str, Any]] = None) -> CVResult:
     """Outer patient-grouped folds for prediction; ``l2`` selected by inner grouped CV on each outer training set."""
     idx = resolve_chosen(sets, chosen)
+    grid = _search_grid(grid, metric)
     g = np.asarray(groups, dtype=object)
     outer = group_kfold(g, n_outer, seed)
     proba: List[Optional[np.ndarray]] = [None] * len(sets)
@@ -180,6 +195,7 @@ def leave_one_centre_out(sets: Sequence[CandidateSet], chosen: ChosenLike, centr
                          model_kw: Optional[Dict[str, Any]] = None) -> CVResult:
     """Each centre in turn is the test set; ``l2`` is chosen by grouped CV on the other centres only."""
     idx = resolve_chosen(sets, chosen)
+    grid = _search_grid(grid, metric)
     c = np.asarray(centres, dtype=object)
     g = np.asarray(groups, dtype=object)
     if len(c) != len(sets) or len(g) != len(sets):
