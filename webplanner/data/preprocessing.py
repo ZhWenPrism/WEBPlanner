@@ -116,16 +116,21 @@ class Preprocessor:
         allv = np.concatenate(samples)
         if not allv.size:
             raise ValueError("no foreground voxels in training volumes")
-        self.clip_low, self.clip_high = (float(x) for x in np.percentile(allv, [self.lower_percentile, self.upper_percentile]))
-        c = np.clip(allv, self.clip_low, self.clip_high)
-        self.mean, self.std = float(c.mean()), float(c.std() + 1e-8)
+        low, high = (float(x) for x in np.percentile(allv.astype(np.float64), [self.lower_percentile, self.upper_percentile]))
+        c = np.clip(allv, low, high)
+        mean, std = float(c.mean(dtype=np.float64)), float(c.std(dtype=np.float64) + 1e-8)
+        self.clip_low, self.clip_high, self.mean, self.std = low, high, mean, std
         return self
 
     def transform(self, vol: Volume) -> Volume:
         if self.mean is None:
             raise RuntimeError("Preprocessor.fit must be called on training data first")
+        if vol.array.dtype.kind not in "biuf" or not np.isfinite(vol.array).all():
+            raise ValueError("volumes must contain finite real voxels before preprocessing")
         v = resample_isotropic(vol, self.spacing, order=1)
-        a = (np.clip(v.array.astype(np.float32), self.clip_low, self.clip_high) - self.mean) / self.std
+        a = np.clip(v.array.astype(np.float64), self.clip_low, self.clip_high)
+        a -= self.mean
+        a /= self.std
         return Volume(a.astype(np.float32), v.spacing, v.origin, v.direction)
 
     def transform_labels(self, lab: Volume) -> Volume:
