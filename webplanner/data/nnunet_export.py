@@ -28,6 +28,8 @@ NNUNET_LABELS: Dict[str, int] = {name: value for value, name in sorted(LABELS.it
 
 def _check_folds(folds: Sequence[Dict[str, Sequence[str]]], case_ids: Sequence[str]) -> List[Dict[str, List[str]]]:
     known = set(case_ids)
+    if not folds:
+        raise ValueError("folds must contain at least one train/val split")
     out = []
     for i, fold in enumerate(folds):
         train, val = [str(c) for c in fold["train"]], [str(c) for c in fold["val"]]
@@ -39,6 +41,8 @@ def _check_folds(folds: Sequence[Dict[str, Sequence[str]]], case_ids: Sequence[s
         overlap = set(train) & set(val)
         if overlap:
             raise ValueError(f"fold {i}: cases in both train and val {sorted(overlap)[:5]}")
+        if not train or not val:
+            raise ValueError(f"fold {i}: train and val must each contain at least one case")
         out.append({"train": train, "val": val})
     return out
 
