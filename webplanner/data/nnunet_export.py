@@ -75,6 +75,8 @@ def export_nnunet_dataset(cases: Sequence[Tuple[str, Volume, Volume]], out_dir: 
     ids = [_filename_part(str(case_id), "case_id") for case_id, _, _ in cases]
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate case ids")
+    if len({case_id.casefold() for case_id in ids}) != len(ids):
+        raise ValueError("case ids collide on case-insensitive filesystems")
     splits = _check_folds(folds, ids) if folds is not None else None
     valid = np.asarray(sorted(LABELS), dtype=np.int64)
     for case_id, image, label in cases:
