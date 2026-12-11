@@ -310,7 +310,12 @@ class SacImageScorer:
                 tb = torch.from_numpy(t[b].astype(np.float32)).to(dev)
                 opt.zero_grad()
                 loss = loss_fn(net(xb)[:, 0], tb)
+                if not torch.isfinite(loss):
+                    raise ValueError("image scorer training loss must be finite")
                 loss.backward()
+                if any(parameter.grad is not None and not torch.isfinite(parameter.grad).all()
+                       for parameter in net.parameters()):
+                    raise ValueError("image scorer training gradients must be finite")
                 opt.step()
                 total += float(loss.item()) * len(b)
             history.append(total / n)
