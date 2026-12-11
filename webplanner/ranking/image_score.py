@@ -196,10 +196,19 @@ class SacImageScorer:
             raise ValueError("image-score targets must be a non-empty finite vector")
         return (y > 0).astype(float) if self.target == "oversized" else y
 
+    def _features(self, values: np.ndarray) -> np.ndarray:
+        features = np.asarray(values, float)
+        rank = 2 if self.backend == "descriptor" else 5
+        if (features.ndim != rank or any(size == 0 for size in features.shape)
+                or not np.isfinite(features).all()
+                or (self.backend == "cnn" and np.any(np.abs(features) > np.finfo(np.float32).max))):
+            raise ValueError(f"image-score features must be a non-empty finite {rank}D array")
+        return features
+
     # ---------------------------------------------------------------- fit / predict
     def fit(self, F: np.ndarray, y: Sequence[float]) -> "SacImageScorer":
         """``y``: signed width steps of the implanted size relative to the chart (``oversized`` uses ``y > 0``)."""
-        F, yy = np.asarray(F, float), self._y(y)
+        F, yy = self._features(F), self._y(y)
         if len(F) != len(yy):
             raise ValueError("F and y must have the same length")
         if self.backend == "descriptor":
@@ -221,7 +230,7 @@ class SacImageScorer:
     def predict(self, F: np.ndarray) -> np.ndarray:
         if self.model_ is None:
             raise RuntimeError("scorer is not fitted")
-        F = np.asarray(F, float)
+        F = self._features(F)
         if self.backend == "descriptor":
             if self.target == "oversized":
                 return np.asarray(self.model_.decision_function(F), float)
@@ -240,6 +249,7 @@ class SacImageScorer:
         self._y(y)
         if F.ndim < 1 or len(F) != len(y) or len(groups) != len(y):
             raise ValueError("F, y and groups must have aligned rows")
+        F = self._features(F)
         out = np.full(len(F), np.nan)
         for tr, te in group_kfold(groups, n_splits, self.seed if seed is None else seed):
             clone = SacImageScorer(self.backend, self.target, self.alpha, self.crop_shape, self.crop_mm, self.epochs,
