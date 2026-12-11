@@ -38,6 +38,23 @@ def _as_volume(x: ArrayOrVolume, spacing: Optional[Sequence[float]] = None) -> V
     return Volume(np.asarray(x), tuple(spacing) if spacing is not None else (1.0, 1.0, 1.0))
 
 
+def _paired_volumes(image, labels, spacing):
+    img, lab = _as_volume(image, spacing), _as_volume(labels, spacing)
+    if isinstance(image, Volume) and not isinstance(labels, Volume):
+        lab = Volume(lab.array, img.spacing, img.origin, img.direction)
+    elif isinstance(labels, Volume) and not isinstance(image, Volume):
+        img = Volume(img.array, lab.spacing, lab.origin, lab.direction)
+    if img.shape != lab.shape:
+        raise ValueError("image and labels must share the same shape")
+    for field in ("spacing", "origin", "direction"):
+        if not np.allclose(getattr(img, field), getattr(lab, field)):
+            raise ValueError(f"image and labels must share the same {field}")
+    for name, volume in (("image", img), ("labels", lab)):
+        if volume.array.dtype.kind not in "biuf" or not np.isfinite(volume.array).all():
+            raise ValueError(f"{name} must contain finite real values")
+    return img, lab
+
+
 def sac_mask(labels: ArrayOrVolume) -> np.ndarray:
     lab = labels.array if isinstance(labels, Volume) else np.asarray(labels)
     return np.isin(lab, (SAC, NECK))
@@ -67,7 +84,7 @@ def _hull_volume(boundary_idx: np.ndarray, spacing: Sequence[float]) -> float:
 def sac_descriptors(image: ArrayOrVolume, labels: ArrayOrVolume, spacing: Optional[Sequence[float]] = None) -> Dict[str, float]:
     """Intensity and shape descriptors of the sac (labels 1 and 4). Intensities are divided by the sac median so that
     the descriptors do not depend on the scanner's intensity scale."""
-    img, lab = _as_volume(image, spacing), _as_volume(labels, spacing)
+    img, lab = _paired_volumes(image, labels, spacing)
     sp = lab.spacing
     m = sac_mask(lab)
     n = int(m.sum())
@@ -115,7 +132,7 @@ def sac_crop(image: ArrayOrVolume, labels: ArrayOrVolume, shape: Tuple[int, int,
              extent_mm: float = 20.0, spacing: Optional[Sequence[float]] = None) -> np.ndarray:
     """Two-channel crop ``(2, *shape)`` centred on the sac centroid with a fixed physical extent (so that the CNN sees
     absolute size): channel 0 intensity / sac median (clipped to [0, 3]), channel 1 sac mask."""
-    img, lab = _as_volume(image, spacing), _as_volume(labels, spacing)
+    img, lab = _paired_volumes(image, labels, spacing)
     m = sac_mask(lab)
     if not m.any():
         raise ValueError("empty sac mask")
