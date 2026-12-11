@@ -111,7 +111,8 @@ def sac_descriptors(image: ArrayOrVolume, labels: ArrayOrVolume, spacing: Option
     med = med if abs(med) > 1e-12 else 1.0
     shell = ndi.binary_dilation(m, iterations=2) & (lab_arr == 0)
     bg = float(np.median(a[shell])) if shell.any() else 0.0
-    grad = np.sqrt(sum(g ** 2 for g in np.gradient(a / med, *sp)))
+    grad = np.sqrt(sum(np.gradient(a / med, sp[axis], axis=axis) ** 2
+                       for axis in range(3) if a.shape[axis] > 1))
     return {
         "log_volume_mm3": float(np.log(volume)),
         "surface_to_volume": area / volume,
