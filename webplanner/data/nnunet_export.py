@@ -74,6 +74,10 @@ def export_nnunet_dataset(cases: Sequence[Tuple[str, Volume, Volume]], out_dir: 
     splits = _check_folds(folds, ids) if folds is not None else None
     valid = np.asarray(sorted(LABELS), dtype=np.int64)
     for case_id, image, label in cases:
+        values = image.array
+        if (not values.size or values.dtype.kind not in "biuf" or not np.isfinite(values).all()
+                or np.any(np.abs(values) > np.finfo(np.float32).max)):
+            raise ValueError(f"{case_id}: image must contain non-empty finite float32-representable values")
         if image.shape != label.shape:
             raise ValueError(f"{case_id}: image {image.shape} and label {label.shape} differ")
         for field in ("spacing", "origin", "direction"):
