@@ -28,6 +28,8 @@ NNUNET_LABELS: Dict[str, int] = {name: value for value, name in sorted(LABELS.it
 
 def _check_folds(folds: Sequence[Dict[str, Sequence[str]]], case_ids: Sequence[str]) -> List[Dict[str, List[str]]]:
     known = set(case_ids)
+    if not folds:
+        raise ValueError("folds must contain at least one train/val split")
     out = []
     for i, fold in enumerate(folds):
         train, val = [str(c) for c in fold["train"]], [str(c) for c in fold["val"]]
@@ -39,6 +41,8 @@ def _check_folds(folds: Sequence[Dict[str, Sequence[str]]], case_ids: Sequence[s
         overlap = set(train) & set(val)
         if overlap:
             raise ValueError(f"fold {i}: cases in both train and val {sorted(overlap)[:5]}")
+        if not train or not val:
+            raise ValueError(f"fold {i}: train and val must each contain at least one case")
         out.append({"train": train, "val": val})
     return out
 
@@ -71,9 +75,15 @@ def export_nnunet_dataset(cases: Sequence[Tuple[str, Volume, Volume]], out_dir: 
     ids = [_filename_part(str(case_id), "case_id") for case_id, _, _ in cases]
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate case ids")
+    if len({case_id.casefold() for case_id in ids}) != len(ids):
+        raise ValueError("case ids collide on case-insensitive filesystems")
     splits = _check_folds(folds, ids) if folds is not None else None
     valid = np.asarray(sorted(LABELS), dtype=np.int64)
     for case_id, image, label in cases:
+        values = image.array
+        if (not values.size or values.dtype.kind not in "biuf" or not np.isfinite(values).all()
+                or np.any(np.abs(values) > np.finfo(np.float32).max)):
+            raise ValueError(f"{case_id}: image must contain non-empty finite float32-representable values")
         if image.shape != label.shape:
             raise ValueError(f"{case_id}: image {image.shape} and label {label.shape} differ")
         for field in ("spacing", "origin", "direction"):

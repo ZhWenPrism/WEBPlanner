@@ -17,6 +17,7 @@ patient groups so that every case receives a score from a model that did not see
 """
 from __future__ import annotations
 
+from numbers import Integral
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -35,6 +36,23 @@ def _as_volume(x: ArrayOrVolume, spacing: Optional[Sequence[float]] = None) -> V
     if isinstance(x, Volume):
         return x
     return Volume(np.asarray(x), tuple(spacing) if spacing is not None else (1.0, 1.0, 1.0))
+
+
+def _paired_volumes(image, labels, spacing):
+    img, lab = _as_volume(image, spacing), _as_volume(labels, spacing)
+    if isinstance(image, Volume) and not isinstance(labels, Volume):
+        lab = Volume(lab.array, img.spacing, img.origin, img.direction)
+    elif isinstance(labels, Volume) and not isinstance(image, Volume):
+        img = Volume(img.array, lab.spacing, lab.origin, lab.direction)
+    if img.shape != lab.shape:
+        raise ValueError("image and labels must share the same shape")
+    for field in ("spacing", "origin", "direction"):
+        if not np.allclose(getattr(img, field), getattr(lab, field)):
+            raise ValueError(f"image and labels must share the same {field}")
+    for name, volume in (("image", img), ("labels", lab)):
+        if volume.array.dtype.kind not in "biuf" or not np.isfinite(volume.array).all():
+            raise ValueError(f"{name} must contain finite real values")
+    return img, lab
 
 
 def sac_mask(labels: ArrayOrVolume) -> np.ndarray:
@@ -66,7 +84,7 @@ def _hull_volume(boundary_idx: np.ndarray, spacing: Sequence[float]) -> float:
 def sac_descriptors(image: ArrayOrVolume, labels: ArrayOrVolume, spacing: Optional[Sequence[float]] = None) -> Dict[str, float]:
     """Intensity and shape descriptors of the sac (labels 1 and 4). Intensities are divided by the sac median so that
     the descriptors do not depend on the scanner's intensity scale."""
-    img, lab = _as_volume(image, spacing), _as_volume(labels, spacing)
+    img, lab = _paired_volumes(image, labels, spacing)
     sp = lab.spacing
     m = sac_mask(lab)
     n = int(m.sum())
@@ -93,7 +111,8 @@ def sac_descriptors(image: ArrayOrVolume, labels: ArrayOrVolume, spacing: Option
     med = med if abs(med) > 1e-12 else 1.0
     shell = ndi.binary_dilation(m, iterations=2) & (lab_arr == 0)
     bg = float(np.median(a[shell])) if shell.any() else 0.0
-    grad = np.sqrt(sum(g ** 2 for g in np.gradient(a / med, *sp)))
+    grad = np.sqrt(sum(np.gradient(a / med, sp[axis], axis=axis) ** 2
+                       for axis in range(3) if a.shape[axis] > 1))
     return {
         "log_volume_mm3": float(np.log(volume)),
         "surface_to_volume": area / volume,
@@ -114,7 +133,7 @@ def sac_crop(image: ArrayOrVolume, labels: ArrayOrVolume, shape: Tuple[int, int,
              extent_mm: float = 20.0, spacing: Optional[Sequence[float]] = None) -> np.ndarray:
     """Two-channel crop ``(2, *shape)`` centred on the sac centroid with a fixed physical extent (so that the CNN sees
     absolute size): channel 0 intensity / sac median (clipped to [0, 3]), channel 1 sac mask."""
-    img, lab = _as_volume(image, spacing), _as_volume(labels, spacing)
+    img, lab = _paired_volumes(image, labels, spacing)
     m = sac_mask(lab)
     if not m.any():
         raise ValueError("empty sac mask")
@@ -158,6 +177,19 @@ class SacImageScorer:
             raise ValueError("backend must be 'descriptor' or 'cnn'")
         if target not in ("width_step", "oversized"):
             raise ValueError("target must be 'width_step' or 'oversized'")
+        for name, value in (("epochs", epochs), ("batch_size", batch_size), ("width", width)):
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, Integral) or seed < 0:
+            raise ValueError("seed must be a non-negative integer")
+        shape = tuple(crop_shape)
+        if (len(shape) != 3 or any(isinstance(x, (bool, np.bool_)) or not isinstance(x, Integral) or x <= 0
+                                   for x in shape)):
+            raise ValueError("crop_shape must contain three positive integers")
+        for name, value in (("alpha", alpha), ("crop_mm", crop_mm), ("lr", lr)):
+            if (isinstance(value, (bool, np.bool_)) or not np.isfinite(value) or value < 0
+                    or (name != "alpha" and value == 0) or (name == "alpha" and target == "oversized" and value == 0)):
+                raise ValueError(f"invalid {name} for the image scorer")
         self.backend, self.target, self.alpha = backend, target, float(alpha)
         self.crop_shape, self.crop_mm = tuple(crop_shape), float(crop_mm)
         self.epochs, self.batch_size, self.lr, self.width = int(epochs), int(batch_size), float(lr), int(width)
@@ -182,10 +214,19 @@ class SacImageScorer:
             raise ValueError("image-score targets must be a non-empty finite vector")
         return (y > 0).astype(float) if self.target == "oversized" else y
 
+    def _features(self, values: np.ndarray) -> np.ndarray:
+        features = np.asarray(values, float)
+        rank = 2 if self.backend == "descriptor" else 5
+        if (features.ndim != rank or any(size == 0 for size in features.shape)
+                or not np.isfinite(features).all()
+                or (self.backend == "cnn" and np.any(np.abs(features) > np.finfo(np.float32).max))):
+            raise ValueError(f"image-score features must be a non-empty finite {rank}D array")
+        return features
+
     # ---------------------------------------------------------------- fit / predict
     def fit(self, F: np.ndarray, y: Sequence[float]) -> "SacImageScorer":
         """``y``: signed width steps of the implanted size relative to the chart (``oversized`` uses ``y > 0``)."""
-        F, yy = np.asarray(F, float), self._y(y)
+        F, yy = self._features(F), self._y(y)
         if len(F) != len(yy):
             raise ValueError("F and y must have the same length")
         if self.backend == "descriptor":
@@ -207,7 +248,7 @@ class SacImageScorer:
     def predict(self, F: np.ndarray) -> np.ndarray:
         if self.model_ is None:
             raise RuntimeError("scorer is not fitted")
-        F = np.asarray(F, float)
+        F = self._features(F)
         if self.backend == "descriptor":
             if self.target == "oversized":
                 return np.asarray(self.model_.decision_function(F), float)
@@ -226,6 +267,7 @@ class SacImageScorer:
         self._y(y)
         if F.ndim < 1 or len(F) != len(y) or len(groups) != len(y):
             raise ValueError("F, y and groups must have aligned rows")
+        F = self._features(F)
         out = np.full(len(F), np.nan)
         for tr, te in group_kfold(groups, n_splits, self.seed if seed is None else seed):
             clone = SacImageScorer(self.backend, self.target, self.alpha, self.crop_shape, self.crop_mm, self.epochs,
@@ -268,7 +310,12 @@ class SacImageScorer:
                 tb = torch.from_numpy(t[b].astype(np.float32)).to(dev)
                 opt.zero_grad()
                 loss = loss_fn(net(xb)[:, 0], tb)
+                if not torch.isfinite(loss):
+                    raise ValueError("image scorer training loss must be finite")
                 loss.backward()
+                if any(parameter.grad is not None and not torch.isfinite(parameter.grad).all()
+                       for parameter in net.parameters()):
+                    raise ValueError("image scorer training gradients must be finite")
                 opt.step()
                 total += float(loss.item()) * len(b)
             history.append(total / n)
