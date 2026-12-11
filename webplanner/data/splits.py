@@ -35,12 +35,55 @@ class SplitManifest:
     loco: List[Fold] = field(default_factory=list)
     seed: int = 0
 
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        def ids(values, name):
+            if (not isinstance(values, (list, tuple))
+                    or any(not isinstance(value, str) or not value.strip() for value in values)
+                    or len(set(values)) != len(values)):
+                raise ValueError(f"{name} must contain unique non-empty case IDs")
+            return set(values)
+
+        development, external = ids(self.development, "development"), ids(self.external, "external")
+        if development & external:
+            raise ValueError("development and external case IDs must be disjoint")
+        for name, folds, allowed in (("folds", self.folds, development),
+                                     ("loco", self.loco, development | external)):
+            if not folds:
+                continue
+            names, validation = set(), []
+            for fold in folds:
+                if not isinstance(fold, Fold) or not isinstance(fold.name, str) or not fold.name or fold.name in names:
+                    raise ValueError(f"{name} must have unique non-empty fold names")
+                names.add(fold.name)
+                train, val = ids(fold.train, fold.name), ids(fold.val, fold.name)
+                if not train or not val or train & val or train | val != allowed:
+                    raise ValueError(f"{fold.name}: train and val must form disjoint non-empty partitions of {name}")
+                validation.extend(val)
+            if len(validation) != len(allowed) or set(validation) != allowed:
+                raise ValueError(f"{name}: every case must appear in exactly one validation fold")
+
     def to_json(self, path: Union[str, Path]) -> Path:
+        self.validate()
         return write_json(asdict(self), path)
 
     @classmethod
     def from_json(cls, path: Union[str, Path]) -> "SplitManifest":
-        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(f"duplicate split manifest key: {key}")
+                result[key] = value
+            return result
+
+        def invalid_constant(value):
+            raise ValueError(f"invalid split manifest number: {value}")
+
+        d = json.loads(Path(path).read_text(encoding="utf-8-sig"),
+                       object_pairs_hook=unique, parse_constant=invalid_constant)
         d["folds"] = [Fold(**f) for f in d.get("folds", [])]
         d["loco"] = [Fold(**f) for f in d.get("loco", [])]
         return cls(**d)
