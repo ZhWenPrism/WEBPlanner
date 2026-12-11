@@ -17,6 +17,7 @@ patient groups so that every case receives a score from a model that did not see
 """
 from __future__ import annotations
 
+from numbers import Integral
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -158,6 +159,19 @@ class SacImageScorer:
             raise ValueError("backend must be 'descriptor' or 'cnn'")
         if target not in ("width_step", "oversized"):
             raise ValueError("target must be 'width_step' or 'oversized'")
+        for name, value in (("epochs", epochs), ("batch_size", batch_size), ("width", width)):
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, Integral) or seed < 0:
+            raise ValueError("seed must be a non-negative integer")
+        shape = tuple(crop_shape)
+        if (len(shape) != 3 or any(isinstance(x, (bool, np.bool_)) or not isinstance(x, Integral) or x <= 0
+                                   for x in shape)):
+            raise ValueError("crop_shape must contain three positive integers")
+        for name, value in (("alpha", alpha), ("crop_mm", crop_mm), ("lr", lr)):
+            if (isinstance(value, (bool, np.bool_)) or not np.isfinite(value) or value < 0
+                    or (name != "alpha" and value == 0) or (name == "alpha" and target == "oversized" and value == 0)):
+                raise ValueError(f"invalid {name} for the image scorer")
         self.backend, self.target, self.alpha = backend, target, float(alpha)
         self.crop_shape, self.crop_mm = tuple(crop_shape), float(crop_mm)
         self.epochs, self.batch_size, self.lr, self.width = int(epochs), int(batch_size), float(lr), int(width)
