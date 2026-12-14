@@ -40,9 +40,15 @@ def _read(path: Path, stop_before_pixels: bool = True):
 
 def _image_series_uid(ds) -> str | None:
     uid = getattr(ds, "SeriesInstanceUID", None)
-    if uid and getattr(ds, "Rows", 0) and getattr(ds, "Columns", 0):
-        return str(uid)
-    return None
+    if not uid:
+        return None
+    try:
+        _positive_count(getattr(ds, "Rows", 0), "Rows")
+        _positive_count(getattr(ds, "Columns", 0), "Columns")
+        _positive_count(getattr(ds, "NumberOfFrames", 1), "NumberOfFrames")
+    except ValueError:
+        return None
+    return str(uid)
 
 
 def list_series(folder: Union[str, Path]) -> List[SeriesInfo]:
@@ -60,7 +66,7 @@ def list_series(folder: Union[str, Path]) -> List[SeriesInfo]:
         uid = _image_series_uid(ds)
         if uid is not None:
             groups[uid].append(p)
-            frames[uid] += int(getattr(ds, "NumberOfFrames", 1) or 1)
+            frames[uid] += _positive_count(getattr(ds, "NumberOfFrames", 1), "NumberOfFrames")
             first.setdefault(uid, ds)
     out = []
     for uid, files in groups.items():
