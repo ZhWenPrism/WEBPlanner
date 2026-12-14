@@ -51,41 +51,54 @@ def _image_series_uid(ds) -> str | None:
     return str(uid)
 
 
-def list_series(folder: Union[str, Path]) -> List[SeriesInfo]:
-    """Technical summary of every series in a folder (recursive)."""
-    groups: Dict[str, List[Path]] = defaultdict(list)
-    first: Dict[str, object] = {}
-    frames: Dict[str, int] = defaultdict(int)
-    for p in sorted(Path(folder).rglob("*")):
-        if not p.is_file():
+def _scan_series(folder):
+    groups = defaultdict(list)
+    for path in sorted(Path(folder).rglob("*")):
+        if not path.is_file():
             continue
         try:
-            ds = _read(p)
+            dataset = _read(path)
         except Exception:
             continue
-        uid = _image_series_uid(ds)
+        uid = _image_series_uid(dataset)
         if uid is not None:
-            groups[uid].append(p)
-            frames[uid] += _positive_count(getattr(ds, "NumberOfFrames", 1), "NumberOfFrames")
-            first.setdefault(uid, ds)
+            header = SeriesInfo(uid, str(getattr(dataset, "SeriesDescription", "")),
+                                str(getattr(dataset, "Modality", "")),
+                                str(getattr(dataset, "ManufacturerModelName", "")), 1,
+                                _positive_count(getattr(dataset, "NumberOfFrames", 1), "NumberOfFrames"),
+                                int(dataset.Rows), int(dataset.Columns))
+            groups[uid].append((path, header))
+    return groups
+
+
+def _series_info(groups):
     out = []
-    for uid, files in groups.items():
-        ds = first[uid]
-        out.append(SeriesInfo(uid, str(getattr(ds, "SeriesDescription", "")), str(getattr(ds, "Modality", "")),
-                              str(getattr(ds, "ManufacturerModelName", "")), len(files), frames[uid],
-                              int(getattr(ds, "Rows", 0)), int(getattr(ds, "Columns", 0))))
+    for uid, entries in groups.items():
+        ds = entries[0][1]
+        frames = sum(item.n_frames for _, item in entries)
+        out.append(SeriesInfo(uid, ds.description, ds.modality, ds.model, len(entries), frames,
+                              ds.rows, ds.columns))
     return out
+
+
+def list_series(folder: Union[str, Path]) -> List[SeriesInfo]:
+    """Technical summary of every series in a folder (recursive)."""
+    return _series_info(_scan_series(folder))
+
+
+def _best_series(series, min_slices, keywords):
+    candidates = []
+    for item in series:
+        count = item.n_files if item.n_frames <= 1 else item.n_frames
+        score = count + 1000 * any(word.lower() in item.description.lower() for word in keywords) + 500 * (item.rows == item.columns)
+        if count >= min_slices:
+            candidates.append((score, item.series_uid))
+    return max(candidates)[1] if candidates else None
 
 
 def find_3dra_series(folder: Union[str, Path], min_slices: int = 64, keywords=("3D", "3DRA", "XperCT", "Prop")) -> Optional[str]:
     """Series UID of the most likely 3D-RA reconstruction (a volume, not a rotational projection run)."""
-    cands = []
-    for s in list_series(folder):
-        n = s.n_files if s.n_frames <= 1 else s.n_frames
-        score = n + 1000 * any(k.lower() in s.description.lower() for k in keywords) + 500 * (s.rows == s.columns)
-        if n >= min_slices:
-            cands.append((score, s.series_uid))
-    return max(cands)[1] if cands else None
+    return _best_series(list_series(folder), min_slices, keywords)
 
 
 def _positive_count(value, name):
@@ -143,21 +156,14 @@ def _rescale(ds, arr: np.ndarray) -> np.ndarray:
 def load_3dra_series(folder: Union[str, Path], series_uid: Optional[str] = None) -> Volume:
     """Load a reconstructed 3D-RA volume as a :class:`Volume` with arrays ``(z, y, x)``."""
     folder = Path(folder)
-    series_uid = series_uid or find_3dra_series(folder)
+    groups = _scan_series(folder)
+    series_uid = series_uid or _best_series(_series_info(groups), 64, ("3D", "3DRA", "XperCT", "Prop"))
     if series_uid is None:
         raise FileNotFoundError(f"no volumetric series found under {folder}")
-    files = []
-    for p in sorted(folder.rglob("*")):
-        if p.is_file():
-            try:
-                ds = _read(p)
-            except Exception:
-                continue
-            if _image_series_uid(ds) == series_uid:
-                files.append(p)
-    if not files:
+    entries = groups.get(series_uid, ())
+    if not entries:
         raise FileNotFoundError("requested DICOM image series was not found")
-    dss = [_read(p, stop_before_pixels=False) for p in files]
+    dss = [_read(path, stop_before_pixels=False) for path, _ in entries]
     if len(dss) == 1 and (int(getattr(dss[0], "NumberOfFrames", 1) or 1) > 1
                           or hasattr(dss[0], "PerFrameFunctionalGroupsSequence")):
         return _load_multiframe(dss[0])
