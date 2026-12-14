@@ -114,23 +114,61 @@ def load_3dra_series(folder: Union[str, Path], series_uid: Optional[str] = None)
 
 def _direction(orientation) -> np.ndarray:
     iop = np.asarray(orientation, dtype=float)
+    if iop.shape != (6,) or not np.isfinite(iop).all():
+        raise ValueError("DICOM orientation must contain six finite direction cosines")
     row, column = iop[:3], iop[3:]
+    if (not np.isclose(np.linalg.norm(row), 1, rtol=0, atol=1e-4)
+            or not np.isclose(np.linalg.norm(column), 1, rtol=0, atol=1e-4)
+            or not np.isclose(row @ column, 0, rtol=0, atol=1e-4)):
+        raise ValueError("DICOM orientation must have orthonormal row and column directions")
+    row = row / np.linalg.norm(row)
+    column = column - (column @ row) * row
+    column = column / np.linalg.norm(column)
     return np.column_stack((row, column, np.cross(row, column)))
 
 
+def _consistent_planes(orientations, pixel_spacings):
+    directions = [_direction(value) for value in orientations]
+    spacings = [np.asarray(value, dtype=float) for value in pixel_spacings]
+    if any(value.shape != (2,) or not np.isfinite(value).all() or np.any(value <= 0) for value in spacings):
+        raise ValueError("DICOM pixel spacing must contain two positive finite values")
+    if (any(not np.allclose(value, directions[0], rtol=0, atol=1e-4) for value in directions[1:])
+            or any(not np.allclose(value, spacings[0], rtol=1e-4, atol=1e-5) for value in spacings[1:])):
+        raise ValueError("DICOM planes must share one orientation and pixel spacing")
+    return directions[0], spacings[0]
+
+
+def _regular_grid(positions, direction, fallback_spacing):
+    positions = np.asarray(positions, dtype=float)
+    if positions.ndim != 2 or positions.shape[1] != 3 or not len(positions) or not np.isfinite(positions).all():
+        raise ValueError("DICOM positions must contain one finite three-vector per plane")
+    offsets = positions @ direction[:, 2]
+    order = np.argsort(offsets, kind="stable")
+    ordered, offsets = positions[order], offsets[order]
+    if len(order) > 1:
+        gaps = np.diff(offsets)
+        dz = float(np.median(gaps))
+        if np.any(gaps <= 0) or not np.allclose(gaps, dz, rtol=1e-4, atol=1e-3):
+            raise ValueError("DICOM planes must be distinct and regularly spaced")
+        expected = ordered[0] + (offsets - offsets[0])[:, None] * direction[:, 2]
+        if not np.allclose(ordered, expected, rtol=0, atol=1e-3):
+            raise ValueError("DICOM in-plane offsets cannot be represented by an orthogonal volume")
+    else:
+        dz = float(fallback_spacing)
+        if not np.isfinite(dz) or dz <= 0:
+            raise ValueError("DICOM slice spacing must be positive and finite")
+    return order, dz, tuple(reversed(ordered[0]))
+
+
 def _load_stack(dss) -> Volume:
-    direction = _direction(dss[0].ImageOrientationPatient)
-    normal = direction[:, 2]
-    pos = np.array([np.asarray(d.ImagePositionPatient, float) @ normal for d in dss])
-    order = np.argsort(pos)
-    dss = [dss[i] for i in order]
-    pos = pos[order]
-    arr = np.stack([_rescale(d, d.pixel_array) for d in dss])
-    dz = (float(np.median(np.diff(pos))) if len(pos) > 1 else
-          float(getattr(dss[0], "SpacingBetweenSlices", getattr(dss[0], "SliceThickness", 1.0))))
-    dy, dx = (float(x) for x in dss[0].PixelSpacing)
-    ox, oy, oz = (float(x) for x in dss[0].ImagePositionPatient)
-    return Volume(arr, (abs(dz), dy, dx), (oz, oy, ox), tuple(direction.ravel()))
+    direction, pixel_spacing = _consistent_planes(
+        [getattr(ds, "ImageOrientationPatient", ()) for ds in dss],
+        [getattr(ds, "PixelSpacing", ()) for ds in dss])
+    order, dz, origin = _regular_grid(
+        [getattr(ds, "ImagePositionPatient", ()) for ds in dss], direction,
+        getattr(dss[0], "SpacingBetweenSlices", getattr(dss[0], "SliceThickness", 1.0)))
+    arr = np.stack([_rescale(dss[index], dss[index].pixel_array) for index in order])
+    return Volume(arr, (dz, *pixel_spacing), origin, tuple(direction.ravel()))
 
 
 def _load_multiframe(ds) -> Volume:
