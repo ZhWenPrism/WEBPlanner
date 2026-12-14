@@ -86,7 +86,7 @@ class _Encoder(json.JSONEncoder):
 def write_json(obj: Any, path: PathLike) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(path, json.dumps(obj, indent=2, cls=_Encoder, ensure_ascii=False))
+    write_text_atomic(path, json.dumps(obj, indent=2, cls=_Encoder, ensure_ascii=False, allow_nan=False))
     return path
 
 
