@@ -171,6 +171,19 @@ def _load_stack(dss) -> Volume:
     return Volume(arr, (dz, *pixel_spacing), origin, tuple(direction.ravel()))
 
 
+def _group_item(shared, frame, name):
+    shared_sequence = getattr(shared, name, None)
+    frame_sequence = getattr(frame, name, None)
+    if shared_sequence is not None and frame_sequence is not None:
+        raise ValueError(f"DICOM {name} cannot be both shared and per-frame")
+    sequence = frame_sequence if frame_sequence is not None else shared_sequence
+    if sequence is None:
+        return None
+    if len(sequence) != 1:
+        raise ValueError(f"DICOM {name} must contain exactly one item")
+    return sequence[0]
+
+
 def _load_multiframe(ds) -> Volume:
     arr = _rescale(ds, ds.pixel_array)
     if arr.ndim == 2:
@@ -178,27 +191,26 @@ def _load_multiframe(ds) -> Volume:
     if arr.ndim != 3:
         raise ValueError("expected a multi-frame volume")
     shared = next(iter(getattr(ds, "SharedFunctionalGroupsSequence", ())), None)
-    orient = next(iter(getattr(shared, "PlaneOrientationSequence", ())), ds)
-    measures = next(iter(getattr(shared, "PixelMeasuresSequence", ())), ds)
-    direction = _direction(getattr(orient, "ImageOrientationPatient", (1, 0, 0, 0, 1, 0)))
-    origin = getattr(ds, "ImagePositionPatient", (0., 0., 0.))
-    dy, dx = (float(x) for x in getattr(measures, "PixelSpacing", getattr(ds, "PixelSpacing", (1., 1.))))
-    dz = None
-    try:
-        positions = np.asarray([f.PlanePositionSequence[0].ImagePositionPatient
-                                for f in ds.PerFrameFunctionalGroupsSequence], dtype=float)
-    except (AttributeError, IndexError):
-        positions = None
-    if positions is not None:
-        if positions.shape != (len(arr), 3):
-            raise ValueError("DICOM frame positions must match the pixel frame count")
-        offsets = positions @ direction[:, 2]
-        order = np.argsort(offsets)
-        arr = arr[order]
-        origin = positions[order[0]]
-        if len(order) > 1:
-            dz = float(np.median(np.diff(offsets[order])))
-    if dz is None:
-        thickness = getattr(measures, "SliceThickness", getattr(ds, "SliceThickness", dy))
-        dz = float(getattr(measures, "SpacingBetweenSlices", getattr(ds, "SpacingBetweenSlices", thickness)))
-    return Volume(arr, (abs(dz), dy, dx), tuple(float(x) for x in reversed(origin)), tuple(direction.ravel()))
+    frames = list(getattr(ds, "PerFrameFunctionalGroupsSequence", ())) or [None] * len(arr)
+    orientation_groups = [_group_item(shared, frame, "PlaneOrientationSequence") for frame in frames]
+    measure_groups = [_group_item(shared, frame, "PixelMeasuresSequence") for frame in frames]
+    direction, pixel_spacing = _consistent_planes(
+        [getattr(group, "ImageOrientationPatient", getattr(ds, "ImageOrientationPatient", (1, 0, 0, 0, 1, 0)))
+         for group in orientation_groups],
+        [getattr(group, "PixelSpacing", getattr(ds, "PixelSpacing", (1., 1.))) for group in measure_groups])
+    measure = measure_groups[0]
+    thickness = getattr(measure, "SliceThickness", getattr(ds, "SliceThickness", pixel_spacing[0]))
+    fallback = getattr(measure, "SpacingBetweenSlices", getattr(ds, "SpacingBetweenSlices", thickness))
+    positions = [getattr(_group_item(shared, frame, "PlanePositionSequence"), "ImagePositionPatient", None)
+                 for frame in frames]
+    if any(position is not None for position in positions):
+        if any(position is None for position in positions):
+            raise ValueError("DICOM frame positions must be present for every frame")
+    else:
+        dz = float(fallback)
+        if not np.isfinite(dz) or dz <= 0:
+            raise ValueError("DICOM slice spacing must be positive and finite")
+        origin = np.asarray(getattr(ds, "ImagePositionPatient", (0., 0., 0.)), dtype=float)
+        positions = origin + np.arange(len(arr))[:, None] * dz * direction[:, 2]
+    order, dz, origin = _regular_grid(positions, direction, fallback)
+    return Volume(arr[order], (dz, *pixel_spacing), origin, tuple(direction.ravel()))
