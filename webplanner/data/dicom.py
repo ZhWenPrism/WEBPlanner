@@ -82,6 +82,40 @@ def find_3dra_series(folder: Union[str, Path], min_slices: int = 64, keywords=("
     return max(cands)[1] if cands else None
 
 
+def _positive_count(value, name):
+    try:
+        result = int(value)
+        valid = float(value) == result
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(f"DICOM {name} must be a positive integer") from error
+    if isinstance(value, (bool, np.bool_)) or result < 1 or not valid:
+        raise ValueError(f"DICOM {name} must be a positive integer")
+    return result
+
+
+def _pixel_frames(ds, multiframe=False):
+    rows = _positive_count(getattr(ds, "Rows", 0), "Rows")
+    columns = _positive_count(getattr(ds, "Columns", 0), "Columns")
+    count = _positive_count(getattr(ds, "NumberOfFrames", 1), "NumberOfFrames")
+    if _positive_count(getattr(ds, "SamplesPerPixel", 1), "SamplesPerPixel") != 1:
+        raise ValueError("DICOM volume loading requires monochrome pixels")
+    if not multiframe and count != 1:
+        raise ValueError("DICOM stacks require single-frame instances")
+    shared = getattr(ds, "SharedFunctionalGroupsSequence", None)
+    frames = getattr(ds, "PerFrameFunctionalGroupsSequence", None)
+    if shared is not None and len(shared) != 1:
+        raise ValueError("DICOM shared functional groups must contain exactly one item")
+    if frames is not None and len(frames) != count:
+        raise ValueError("DICOM per-frame groups must match NumberOfFrames")
+    array = np.asarray(ds.pixel_array)
+    if multiframe and count == 1 and array.ndim == 2:
+        array = array[None]
+    expected = (count, rows, columns) if multiframe else (rows, columns)
+    if array.shape != expected:
+        raise ValueError("DICOM pixel dimensions must match the frame count, Rows and Columns")
+    return array
+
+
 def _rescale(ds, arr: np.ndarray) -> np.ndarray:
     arr = np.asarray(arr)
     if not arr.size or arr.dtype.kind not in "iuf" or not np.isfinite(arr).all():
@@ -179,7 +213,7 @@ def _load_stack(dss) -> Volume:
     order, dz, origin = _regular_grid(
         [getattr(ds, "ImagePositionPatient", ()) for ds in dss], direction,
         getattr(dss[0], "SpacingBetweenSlices", getattr(dss[0], "SliceThickness", 1.0)))
-    arr = np.stack([_rescale(dss[index], dss[index].pixel_array) for index in order])
+    arr = np.stack([_rescale(dss[index], _pixel_frames(dss[index])) for index in order])
     return Volume(arr, (dz, *pixel_spacing), origin, tuple(direction.ravel()))
 
 
@@ -197,11 +231,7 @@ def _group_item(shared, frame, name):
 
 
 def _load_multiframe(ds) -> Volume:
-    arr = np.asarray(ds.pixel_array)
-    if arr.ndim == 2:
-        arr = arr[None]
-    if arr.ndim != 3:
-        raise ValueError("expected a multi-frame volume")
+    arr = _pixel_frames(ds, multiframe=True)
     shared = next(iter(getattr(ds, "SharedFunctionalGroupsSequence", ())), None)
     frames = list(getattr(ds, "PerFrameFunctionalGroupsSequence", ())) or [None] * len(arr)
     transformed = []
