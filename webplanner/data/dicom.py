@@ -53,6 +53,7 @@ def _image_series_uid(ds) -> str | None:
 
 def _scan_series(folder):
     groups = defaultdict(list)
+    invalid_series = set()
     for path in sorted(Path(folder).rglob("*")):
         if not path.is_file():
             continue
@@ -61,14 +62,18 @@ def _scan_series(folder):
         except Exception:
             continue
         uid = _image_series_uid(dataset)
-        if uid is not None:
+        if uid is None:
+            series_uid = getattr(dataset, "SeriesInstanceUID", None)
+            if series_uid and (hasattr(dataset, "Rows") or hasattr(dataset, "Columns")):
+                invalid_series.add(str(series_uid))
+        else:
             header = SeriesInfo(uid, str(getattr(dataset, "SeriesDescription", "")),
                                 str(getattr(dataset, "Modality", "")),
                                 str(getattr(dataset, "ManufacturerModelName", "")), 1,
                                 _positive_count(getattr(dataset, "NumberOfFrames", 1), "NumberOfFrames"),
                                 int(dataset.Rows), int(dataset.Columns))
             groups[uid].append((path, header))
-    return groups
+    return groups, invalid_series
 
 
 def _series_info(groups):
@@ -83,7 +88,7 @@ def _series_info(groups):
 
 def list_series(folder: Union[str, Path]) -> List[SeriesInfo]:
     """Technical summary of every series in a folder (recursive)."""
-    return _series_info(_scan_series(folder))
+    return _series_info(_scan_series(folder)[0])
 
 
 def _best_series(series, min_slices, keywords):
@@ -156,10 +161,12 @@ def _rescale(ds, arr: np.ndarray) -> np.ndarray:
 def load_3dra_series(folder: Union[str, Path], series_uid: Optional[str] = None) -> Volume:
     """Load a reconstructed 3D-RA volume as a :class:`Volume` with arrays ``(z, y, x)``."""
     folder = Path(folder)
-    groups = _scan_series(folder)
+    groups, invalid_series = _scan_series(folder)
     series_uid = series_uid or _best_series(_series_info(groups), 64, ("3D", "3DRA", "XperCT", "Prop"))
     if series_uid is None:
         raise FileNotFoundError(f"no volumetric series found under {folder}")
+    if series_uid in invalid_series:
+        raise ValueError("selected DICOM image series contains invalid image dimensions or frame counts")
     entries = groups.get(series_uid, ())
     if not entries:
         raise FileNotFoundError("requested DICOM image series was not found")
