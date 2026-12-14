@@ -185,13 +185,20 @@ def _group_item(shared, frame, name):
 
 
 def _load_multiframe(ds) -> Volume:
-    arr = _rescale(ds, ds.pixel_array)
+    arr = np.asarray(ds.pixel_array)
     if arr.ndim == 2:
         arr = arr[None]
     if arr.ndim != 3:
         raise ValueError("expected a multi-frame volume")
     shared = next(iter(getattr(ds, "SharedFunctionalGroupsSequence", ())), None)
     frames = list(getattr(ds, "PerFrameFunctionalGroupsSequence", ())) or [None] * len(arr)
+    transformed = []
+    for index, frame in enumerate(frames):
+        transform = _group_item(shared, frame, "PixelValueTransformationSequence")
+        if transform is not None and (not hasattr(transform, "RescaleSlope") or not hasattr(transform, "RescaleIntercept")):
+            raise ValueError("DICOM pixel transformations require slope and intercept")
+        transformed.append(_rescale(ds if transform is None else transform, arr[index]))
+    arr = np.stack(transformed)
     orientation_groups = [_group_item(shared, frame, "PlaneOrientationSequence") for frame in frames]
     measure_groups = [_group_item(shared, frame, "PixelMeasuresSequence") for frame in frames]
     direction, pixel_spacing = _consistent_planes(
