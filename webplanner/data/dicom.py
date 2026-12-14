@@ -83,9 +83,21 @@ def find_3dra_series(folder: Union[str, Path], min_slices: int = 64, keywords=("
 
 
 def _rescale(ds, arr: np.ndarray) -> np.ndarray:
-    slope = float(getattr(ds, "RescaleSlope", 1.0) or 1.0)
-    inter = float(getattr(ds, "RescaleIntercept", 0.0) or 0.0)
-    return arr.astype(np.float32) * slope + inter
+    arr = np.asarray(arr)
+    if not arr.size or arr.dtype.kind not in "iuf" or not np.isfinite(arr).all():
+        raise ValueError("DICOM pixels must be non-empty finite real values")
+    try:
+        slope = float(getattr(ds, "RescaleSlope", 1.0))
+        intercept = float(getattr(ds, "RescaleIntercept", 0.0))
+    except (TypeError, ValueError) as error:
+        raise ValueError("DICOM rescale parameters must be finite numbers") from error
+    if not np.isfinite(slope) or not np.isfinite(intercept):
+        raise ValueError("DICOM rescale parameters must be finite numbers")
+    with np.errstate(over="ignore", invalid="ignore"):
+        values = (arr.astype(np.float64) * slope + intercept).astype(np.float32)
+    if not np.isfinite(values).all():
+        raise ValueError("DICOM rescaled pixels must be finite float32 values")
+    return values
 
 
 def load_3dra_series(folder: Union[str, Path], series_uid: Optional[str] = None) -> Volume:
