@@ -29,6 +29,11 @@ nnUNetv2_plan_and_preprocess -d 501 --verify_dataset_integrity
 for f in 0 1 2 3 4; do nnUNetv2_train 501 3d_fullres $f -tr nnUNetTrainerWEBPlanner; done
 ```
 
+The native trainer configuration is defined in
+[segmentation/config.py](../webplanner/segmentation/config.py) and re-exported from
+[segmentation/trainer.py](../webplanner/segmentation/trainer.py). JSON configuration and checkpoint configuration
+use the same field names.
+
 Built-in PyTorch trainer (no nnU-Net installation):
 
 ```bash
