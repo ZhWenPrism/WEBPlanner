@@ -243,7 +243,7 @@ class SegmentationTrainer:
         self.model.eval()
         k = cfg.n_classes - 1
         tp, fp, fn = np.zeros(k), np.zeros(k), np.zeros(k)
-        losses = []
+        total_loss, samples = 0.0, 0
         for image, label in loader:
             image, label = image.to(self.device), label.to(self.device)
             if label.ndim == image.ndim:
@@ -252,7 +252,8 @@ class SegmentationTrainer:
                 out = self.model(image)
             if isinstance(out, (list, tuple)):
                 out = out[0]
-            losses.append(float(self.loss(out.float(), label)))
+            total_loss += float(self.loss(out.float(), label)) * len(image)
+            samples += len(image)
             pred = out.argmax(1)
             for c in range(1, cfg.n_classes):
                 p, g = pred == c, label == c
@@ -261,7 +262,7 @@ class SegmentationTrainer:
                 fn[c - 1] += float((~p & g).sum())
         denom = 2 * tp + fp + fn
         dice = np.divide(2 * tp, denom, out=np.full(k, np.nan), where=denom > 0)
-        return float(np.mean(losses)) if losses else float("nan"), dice
+        return total_loss / samples if samples else float("nan"), dice
 
     # ---------------------------------------------------------------------------------------------------------------
     # checkpoints and logs
