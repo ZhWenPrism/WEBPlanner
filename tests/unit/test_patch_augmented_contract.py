@@ -36,6 +36,6 @@ def test_invalid_transformed_image_or_grid_is_rejected(mode):
 
 def test_valid_transformed_large_label_ids_are_preserved():
     data = PatchDataset([(np.zeros((4, 4, 4)), np.zeros((4, 4, 4)))],
-                        patch_size=4, transform=lambda x, y, rng: (x, y + 256))
+                        patch_size=4, transform=lambda x, y, rng: (x, y.astype(np.int64) + 256))
     assert data.sample(0)[1].dtype == np.int64
     np.testing.assert_array_equal(data.sample(0)[1], 256)
