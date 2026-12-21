@@ -10,12 +10,9 @@ software environment; every epoch is appended to ``training_log.csv``.
 from __future__ import annotations
 
 import csv
-import dataclasses
 import math
 import random
 import time
-from dataclasses import asdict, dataclass, field
-from numbers import Integral
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -30,6 +27,7 @@ from ..types import LABELS, Volume
 from ..utils.io import write_json
 from ..utils.atomic import staged_path
 from ..utils.repro import environment, get_logger, seed_everything
+from .config import TrainerConfig
 from .inference import SlidingWindowPredictor, predict_volume
 from .losses import DeepSupervisionLoss, DiceCELoss
 from .networks import build_network
@@ -42,85 +40,6 @@ def _environment() -> Dict[str, object]:
     if _ENV is None:          # importing the optional packages is slow; record once per process
         _ENV = environment()
     return _ENV
-
-
-@dataclass
-class TrainerConfig:
-    """Training configuration (stored in every checkpoint)."""
-
-    network: str = "residual_unet"
-    network_kwargs: Dict[str, Any] = field(default_factory=dict)
-    in_ch: int = 1
-    n_classes: int = 5
-    deep_supervision: bool = True
-    epochs: int = 1000
-    iterations_per_epoch: int = 250
-    val_iterations: int = 50
-    batch_size: int = 2
-    patch_size: Tuple[int, int, int] = (128, 128, 128)
-    lr: float = 1e-2
-    momentum: float = 0.99
-    nesterov: bool = True
-    weight_decay: float = 3e-5
-    poly_exponent: float = 0.9
-    grad_clip: float = 12.0
-    amp: bool = True
-    weight_dice: float = 1.0
-    weight_ce: float = 1.0
-    batch_dice: bool = False
-    val_every: int = 1
-    ema_alpha: float = 0.9
-    foreground_oversample: float = 0.33
-    augment: bool = True
-    num_workers: int = 0
-    seed: int = 0
-    deterministic: bool = True
-    device: str = "auto"
-    out_dir: str = "runs/segmentation"
-    resume: bool = False
-    save_every: int = 1
-    verbose: bool = True
-
-    def __post_init__(self) -> None:
-        for name in ("epochs", "iterations_per_epoch", "val_iterations", "batch_size", "val_every", "save_every"):
-            value = getattr(self, name)
-            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < 1:
-                raise ValueError(f"{name} must be a positive integer")
-            setattr(self, name, int(value))
-        for name, minimum in (("in_ch", 1), ("n_classes", 2), ("num_workers", 0), ("seed", 0)):
-            value = getattr(self, name)
-            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < minimum:
-                raise ValueError(f"{name} must be an integer at least {minimum}")
-            setattr(self, name, int(value))
-        patch = tuple(self.patch_size)
-        if len(patch) != 3 or any(isinstance(p, (bool, np.bool_)) or not isinstance(p, Integral) or p < 1
-                                  for p in patch):
-            raise ValueError("patch_size must contain three positive integers")
-        self.patch_size = tuple(map(int, patch))
-        for name in ("lr", "momentum", "weight_decay", "poly_exponent", "grad_clip",
-                     "weight_dice", "weight_ce", "ema_alpha", "foreground_oversample"):
-            value = getattr(self, name)
-            try:
-                valid = not isinstance(value, (bool, np.bool_)) and math.isfinite(value) and value >= 0
-            except TypeError:
-                valid = False
-            if (not valid or (name in ("lr", "poly_exponent", "grad_clip") and value == 0)
-                    or (name in ("ema_alpha", "foreground_oversample") and value > 1)):
-                raise ValueError(f"invalid {name} in trainer configuration")
-            setattr(self, name, float(value))
-        if self.nesterov and self.momentum == 0:
-            raise ValueError("nesterov requires positive momentum")
-
-    def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, d: Dict[str, Any]) -> "TrainerConfig":
-        names = {f.name for f in dataclasses.fields(cls)}
-        kw = {k: v for k, v in d.items() if k in names}
-        if "patch_size" in kw:
-            kw["patch_size"] = tuple(kw["patch_size"])
-        return cls(**kw)
 
 
 def _torch_load(path: Union[str, Path], device: torch.device) -> Dict[str, Any]:
@@ -217,6 +136,8 @@ class SegmentationTrainer:
         self.optimizer.zero_grad(set_to_none=True)
         with torch.autocast(device_type=self.device.type, enabled=self.use_amp):
             loss = self.loss(self.model(image), label)
+        if not torch.isfinite(loss):
+            raise ValueError("training loss must be finite")
         if self.use_amp:
             self.scaler.scale(loss).backward()
             self.scaler.unscale_(self.optimizer)
@@ -225,7 +146,7 @@ class SegmentationTrainer:
             self.scaler.update()
         else:
             loss.backward()
-            nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
+            nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip, error_if_nonfinite=True)
             self.optimizer.step()
         return float(loss.detach())
 
@@ -237,11 +158,12 @@ class SegmentationTrainer:
         if not isinstance(dataset, PatchDataset):
             n = min(n, len(dataset))
         loader = DataLoader(Subset(dataset, range(n)), batch_size=cfg.batch_size, shuffle=False,
-                            num_workers=cfg.num_workers, collate_fn=collate)
+                            num_workers=cfg.num_workers, collate_fn=collate,
+                            generator=torch.Generator().manual_seed(cfg.seed + 1))
         self.model.eval()
         k = cfg.n_classes - 1
         tp, fp, fn = np.zeros(k), np.zeros(k), np.zeros(k)
-        losses = []
+        total_loss, samples = 0.0, 0
         for image, label in loader:
             image, label = image.to(self.device), label.to(self.device)
             if label.ndim == image.ndim:
@@ -250,7 +172,8 @@ class SegmentationTrainer:
                 out = self.model(image)
             if isinstance(out, (list, tuple)):
                 out = out[0]
-            losses.append(float(self.loss(out.float(), label)))
+            total_loss += float(self.loss(out.float(), label)) * len(image)
+            samples += len(image)
             pred = out.argmax(1)
             for c in range(1, cfg.n_classes):
                 p, g = pred == c, label == c
@@ -259,7 +182,7 @@ class SegmentationTrainer:
                 fn[c - 1] += float((~p & g).sum())
         denom = 2 * tp + fp + fn
         dice = np.divide(2 * tp, denom, out=np.full(k, np.nan), where=denom > 0)
-        return float(np.mean(losses)) if losses else float("nan"), dice
+        return total_loss / samples if samples else float("nan"), dice
 
     # ---------------------------------------------------------------------------------------------------------------
     # checkpoints and logs

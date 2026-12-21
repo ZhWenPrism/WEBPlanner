@@ -19,7 +19,7 @@ _EXPORTS = {
     "DiceCELoss": ".losses",
     "DeepSupervisionLoss": ".losses",
     "SegmentationTrainer": ".trainer",
-    "TrainerConfig": ".trainer",
+    "TrainerConfig": ".config",
     "SlidingWindowPredictor": ".inference",
     "ensemble_predict": ".inference",
     "predict_volume": ".inference",
