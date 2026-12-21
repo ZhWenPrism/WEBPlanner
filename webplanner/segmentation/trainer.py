@@ -217,6 +217,8 @@ class SegmentationTrainer:
         self.optimizer.zero_grad(set_to_none=True)
         with torch.autocast(device_type=self.device.type, enabled=self.use_amp):
             loss = self.loss(self.model(image), label)
+        if not torch.isfinite(loss):
+            raise ValueError("training loss must be finite")
         if self.use_amp:
             self.scaler.scale(loss).backward()
             self.scaler.unscale_(self.optimizer)
@@ -225,7 +227,7 @@ class SegmentationTrainer:
             self.scaler.update()
         else:
             loss.backward()
-            nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
+            nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip, error_if_nonfinite=True)
             self.optimizer.step()
         return float(loss.detach())
 
