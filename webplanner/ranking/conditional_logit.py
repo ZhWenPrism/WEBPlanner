@@ -241,10 +241,21 @@ class ConditionalLogit:
     def from_dict(cls, d: Dict[str, Any]) -> "ConditionalLogit":
         m = cls(l2=d["l2"], standardize=d["standardize"], max_iter=d["max_iter"], tol=d["tol"],
                 infeasible_chosen=d.get("infeasible_chosen", "add"))
-        m.names_ = list(d["names"])
-        m.beta_ = np.asarray(d["beta"], float)
-        m.mean_ = np.asarray(d["mean"], float)
-        m.scale_ = np.asarray(d["scale"], float)
+        names = list(d["names"])
+        if (not names or any(not isinstance(name, str) or not name.strip() for name in names)
+                or len(set(names)) != len(names)):
+            raise ValueError("ranker feature names must be non-empty and unique")
+        arrays = {}
+        for name in ("beta", "mean", "scale"):
+            value = np.asarray(d[name])
+            if (value.shape != (len(names),) or value.dtype.kind not in "biuf"
+                    or not np.isfinite(value).all()):
+                raise ValueError(f"ranker {name} must be a finite vector aligned with feature names")
+            arrays[name] = np.array(value, dtype=float, copy=True)
+        if np.any(arrays["scale"] <= 0):
+            raise ValueError("ranker scales must be positive")
+        m.names_ = names
+        m.beta_, m.mean_, m.scale_ = arrays["beta"], arrays["mean"], arrays["scale"]
         m.n_cases_ = int(d.get("n_cases", 0))
         m.n_iter_ = int(d.get("n_iter", 0))
         m.converged_ = bool(d.get("converged", True))
