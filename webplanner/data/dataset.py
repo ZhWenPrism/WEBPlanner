@@ -128,14 +128,14 @@ class PatchDataset(_BaseDataset):
         self.pad_values: List[float] = []
         rng = np.random.default_rng(self.seed)
         for i, (img, lab) in enumerate(cases):
-            img = _as_array(img).astype(np.float32, copy=False)
+            img = _as_array(img).astype(np.float32, copy=True)
             lab = _as_array(lab)
             if img.ndim != 3 or lab.ndim != 3 or not img.size or not lab.size:
                 raise ValueError(f"case {i}: image and label must be non-empty 3D arrays")
             if img.shape != lab.shape:
                 raise ValueError(f"case {i}: image {img.shape} and label {lab.shape} differ")
             if normalize is not None:
-                img = np.asarray(normalize(img), dtype=np.float32)
+                img = np.array(normalize(img), dtype=np.float32, copy=True)
                 if img.shape != lab.shape:
                     raise ValueError(f"case {i}: normalization must preserve the image grid")
             if not np.isfinite(img).all():
@@ -152,7 +152,7 @@ class PatchDataset(_BaseDataset):
                 valid = False
             if not valid:
                 raise ValueError(f"case {i}: labels must contain finite non-negative integer class IDs")
-            lab = lab.astype(np.uint8 if max_label <= 255 else np.int64, copy=False)
+            lab = lab.astype(np.uint8 if max_label <= 255 else np.int64, copy=True)
             locs = {}
             for c in self.foreground_classes:
                 idx = np.argwhere(lab == c)
