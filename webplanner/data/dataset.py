@@ -36,6 +36,22 @@ def _as_array(x: ArrayLike) -> np.ndarray:
     return np.asarray(x)
 
 
+def _label_max(lab: np.ndarray, context: str) -> int:
+    if lab.dtype.kind in "bui":
+        max_label = int(lab.max(initial=0))
+        valid = lab.min(initial=0) >= 0 and max_label <= np.iinfo(np.int64).max
+    elif lab.dtype.kind == "f":
+        largest = lab.max(initial=0)
+        valid = (np.isfinite(lab).all() and lab.min(initial=0) >= 0
+                 and largest < 2 ** 63 and np.equal(lab, np.floor(lab)).all())
+        max_label = int(largest) if valid else 0
+    else:
+        valid = False
+    if not valid:
+        raise ValueError(f"{context}: labels must contain finite non-negative integer class IDs")
+    return max_label
+
+
 def _triple(size: Union[int, Sequence[int]]) -> Tuple[int, int, int]:
     t = (size,) * 3 if np.isscalar(size) else tuple(size)
     if len(t) != 3 or any(isinstance(n, (bool, np.bool_)) or not isinstance(n, Integral) or n <= 0 for n in t):
@@ -140,18 +156,7 @@ class PatchDataset(_BaseDataset):
                     raise ValueError(f"case {i}: normalization must preserve the image grid")
             if not np.isfinite(img).all():
                 raise ValueError(f"case {i}: image voxels must be finite after normalization")
-            if lab.dtype.kind in "bui":
-                max_label = int(lab.max(initial=0))
-                valid = lab.min(initial=0) >= 0 and max_label <= np.iinfo(np.int64).max
-            elif lab.dtype.kind == "f":
-                largest = lab.max(initial=0)
-                valid = (np.isfinite(lab).all() and lab.min(initial=0) >= 0
-                         and largest < 2 ** 63 and np.equal(lab, np.floor(lab)).all())
-                max_label = int(largest) if valid else 0
-            else:
-                valid = False
-            if not valid:
-                raise ValueError(f"case {i}: labels must contain finite non-negative integer class IDs")
+            max_label = _label_max(lab, f"case {i}")
             lab = lab.astype(np.uint8 if max_label <= 255 else np.int64, copy=True)
             locs = {}
             for c in self.foreground_classes:
@@ -196,6 +201,12 @@ class PatchDataset(_BaseDataset):
         label = crop_with_padding(self.labels[case], start, self.sample_size, 0)
         if self.transform is not None:
             image, label = self.transform(image.copy(), label.copy(), rng)
+        image, label = np.asarray(image), np.asarray(label)
+        if image.shape != label.shape or image.ndim != 3 or not image.size:
+            raise ValueError("transformed image and label must have aligned non-empty 3D grids")
+        if image.dtype.kind not in "biuf" or not np.isfinite(image).all():
+            raise ValueError("transformed image voxels must be finite and real")
+        _label_max(label, "transformed patch")
         image, label = center_crop_or_pad(image, label, self.patch_size, self.pad_values[case])
         return np.array(image, dtype=np.float32), np.array(label, dtype=np.int64)       # always copies
 
