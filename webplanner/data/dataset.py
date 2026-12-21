@@ -262,6 +262,8 @@ def infinite_loader(dataset, batch_size: int, num_workers: int = 0, seed: int = 
 
     is_patch = isinstance(dataset, PatchDataset)
     sampler = InfiniteSampler(dataset.n_cases if is_patch else len(dataset), seed=seed, start=start, unique=is_patch)
+    generator = torch.Generator().manual_seed(seed)
     loader = DataLoader(dataset, batch_size=batch_size, sampler=sampler, num_workers=num_workers, drop_last=True,
+                        generator=generator,
                         collate_fn=collate, pin_memory=pin_memory, persistent_workers=num_workers > 0)
     return iter(loader)

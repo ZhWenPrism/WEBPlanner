@@ -239,7 +239,8 @@ class SegmentationTrainer:
         if not isinstance(dataset, PatchDataset):
             n = min(n, len(dataset))
         loader = DataLoader(Subset(dataset, range(n)), batch_size=cfg.batch_size, shuffle=False,
-                            num_workers=cfg.num_workers, collate_fn=collate)
+                            num_workers=cfg.num_workers, collate_fn=collate,
+                            generator=torch.Generator().manual_seed(cfg.seed + 1))
         self.model.eval()
         k = cfg.n_classes - 1
         tp, fp, fn = np.zeros(k), np.zeros(k), np.zeros(k)
