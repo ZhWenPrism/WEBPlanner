@@ -172,7 +172,12 @@ class SegmentationTrainer:
                 out = self.model(image)
             if isinstance(out, (list, tuple)):
                 out = out[0]
-            total_loss += float(self.loss(out.float(), label)) * len(image)
+            if out.is_complex() or not torch.isfinite(out).all():
+                raise ValueError("validation logits must be finite and real")
+            loss = self.loss(out.float(), label)
+            if not torch.isfinite(loss):
+                raise ValueError("validation loss must be finite")
+            total_loss += float(loss) * len(image)
             samples += len(image)
             pred = out.argmax(1)
             for c in range(1, cfg.n_classes):
