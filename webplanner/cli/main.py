@@ -153,6 +153,8 @@ def cmd_train_seg(a) -> None:
         return
     recs = _records(cfg)
     m = _manifest(cfg, recs)
+    if not 0 <= a.fold < len(m.folds):
+        raise ValueError(f"fold must be between 0 and {len(m.folds) - 1}")
     fold = m.folds[a.fold]
     out = _outdir(Path(cfg.output_dir) / "seg" / cfg.segmentation.network / fold.name, cfg)
     load = lambda ids: [(load_volume(r.image_path), load_volume(r.label_path)) for r in select(recs, ids) if r.label_path]
