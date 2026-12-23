@@ -8,7 +8,7 @@ Windows overlap by ``overlap`` (0.5) of the patch; volumes smaller than the patc
 from __future__ import annotations
 
 from itertools import combinations, product
-from numbers import Integral
+from numbers import Integral, Real
 from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -23,6 +23,13 @@ ModelOrModels = Union[nn.Module, Sequence[nn.Module]]
 
 def gaussian_importance_map(patch_size: Sequence[int], sigma_scale: float = 1.0 / 8, value_scale: float = 10.0) -> np.ndarray:
     """Gaussian centred on the patch with sigma ``sigma_scale * patch_size`` per axis (maximum ``value_scale``)."""
+    patch_size = tuple(patch_size)
+    if (len(patch_size) != 3 or any(isinstance(n, (bool, np.bool_))
+            or not isinstance(n, Integral) or n < 1 for n in patch_size)):
+        raise ValueError("patch_size must contain three positive integers")
+    for name, value in (("sigma_scale", sigma_scale), ("value_scale", value_scale)):
+        if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real) or not np.isfinite(value) or value <= 0):
+            raise ValueError(f"{name} must be finite and positive")
     axes = [((np.arange(n) - (n - 1) / 2.0) / max(n * sigma_scale, 1e-6)) ** 2 for n in patch_size]
     log_weights = -0.5 * (axes[0][:, None, None] + axes[1][None, :, None] + axes[2][None, None, :])
     g = (np.exp(log_weights - log_weights.max()) * value_scale).astype(np.float32)
@@ -104,6 +111,8 @@ class SlidingWindowPredictor:
                 if (not isinstance(out, torch.Tensor) or out.ndim != 5 or out.shape[0] != x.shape[0]
                         or out.shape[1] < 1 or tuple(out.shape[2:]) != tuple(x.shape[2:])):
                     raise ValueError("segmentation logits must align with batch rows and the input spatial grid")
+                if out.is_complex():
+                    raise ValueError("segmentation logits must be real")
                 logits = out.float()
                 if not torch.isfinite(logits).all():
                     raise ValueError("segmentation logits must be finite")
@@ -119,7 +128,10 @@ class SlidingWindowPredictor:
     @torch.no_grad()
     def predict_probabilities(self, image: np.ndarray) -> np.ndarray:
         """Softmax probabilities ``(C, z, y, x)`` (float32) for an image ``(z, y, x)`` or ``(c, z, y, x)``."""
-        img = np.asarray(image, dtype=np.float32)
+        img = np.asarray(image)
+        if img.dtype.kind not in "biuf":
+            raise ValueError("inference images must contain real numeric voxels")
+        img = img.astype(np.float32, copy=False)
         if img.ndim == 3:
             img = img[None]
         if img.ndim != 4:

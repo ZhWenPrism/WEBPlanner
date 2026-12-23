@@ -77,7 +77,7 @@ class DiceCELoss(nn.Module):
 
     def forward(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         target = _target_index(target, logits)
-        loss = logits.new_zeros((), dtype=torch.float32)
+        loss = logits[..., :0].sum(dtype=torch.float32)
         if self.weight_dice:
             loss = loss + self.weight_dice * self.dice(logits, target)
         if self.weight_ce:
