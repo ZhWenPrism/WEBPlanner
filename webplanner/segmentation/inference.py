@@ -111,6 +111,8 @@ class SlidingWindowPredictor:
                 if (not isinstance(out, torch.Tensor) or out.ndim != 5 or out.shape[0] != x.shape[0]
                         or out.shape[1] < 1 or tuple(out.shape[2:]) != tuple(x.shape[2:])):
                     raise ValueError("segmentation logits must align with batch rows and the input spatial grid")
+                if out.is_complex():
+                    raise ValueError("segmentation logits must be real")
                 logits = out.float()
                 if not torch.isfinite(logits).all():
                     raise ValueError("segmentation logits must be finite")
@@ -126,7 +128,10 @@ class SlidingWindowPredictor:
     @torch.no_grad()
     def predict_probabilities(self, image: np.ndarray) -> np.ndarray:
         """Softmax probabilities ``(C, z, y, x)`` (float32) for an image ``(z, y, x)`` or ``(c, z, y, x)``."""
-        img = np.asarray(image, dtype=np.float32)
+        img = np.asarray(image)
+        if img.dtype.kind not in "biuf":
+            raise ValueError("inference images must contain real numeric voxels")
+        img = img.astype(np.float32, copy=False)
         if img.ndim == 3:
             img = img[None]
         if img.ndim != 4:
