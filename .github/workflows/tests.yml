@@ -27,3 +27,18 @@ jobs:
           python -m pip install -e . "SimpleITK>=2.3" "pytest>=7.4"
       - name: Run unit and synthetic integration tests
         run: python -m pytest tests
+
+  base-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install base and test dependencies
+        run: |
+          python -m pip install "numpy==1.26.4"
+          python -m pip install -e ".[dev]"
+      - name: Collect tests without optional PyTorch
+        run: python -m pytest -p no:cacheprovider --collect-only -q tests

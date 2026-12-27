@@ -1,6 +1,6 @@
 import pytest
 
-from webplanner.segmentation.trainer import TrainerConfig
+from webplanner.segmentation.config import TrainerConfig
 
 
 @pytest.mark.parametrize("name", ["epochs", "iterations_per_epoch", "val_iterations", "batch_size", "val_every", "save_every"])

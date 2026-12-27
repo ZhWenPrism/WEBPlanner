@@ -1,5 +1,8 @@
-import numpy as np
 import pytest
+
+pytest.importorskip("torch")
+
+import numpy as np
 from webplanner.segmentation.inference import gaussian_importance_map, SlidingWindowPredictor
 from torch import nn
 

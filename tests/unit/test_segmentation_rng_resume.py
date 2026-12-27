@@ -1,7 +1,10 @@
+import pytest
+
+pytest.importorskip("torch")
+
 import random
 
 import numpy as np
-import pytest
 import torch
 from torch import nn
 

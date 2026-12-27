@@ -3,8 +3,7 @@ import pickle
 
 import pytest
 
-pytest.importorskip("torch")
-from webplanner.segmentation.trainer import TrainerConfig
+from webplanner.segmentation.config import TrainerConfig
 
 
 def test_native_configuration_keeps_its_public_serialization_contract():
