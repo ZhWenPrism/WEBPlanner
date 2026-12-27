@@ -209,13 +209,19 @@ class SacImageScorer:
         return np.stack([self.extract(i, l) for i, l in zip(images, labels)])
 
     def _y(self, y: Sequence[float]) -> np.ndarray:
+        y = np.asarray(y)
+        if np.iscomplexobj(y):
+            raise ValueError("image-score targets must be real")
         y = np.asarray(y, float)
         if y.ndim != 1 or not y.size or not np.isfinite(y).all():
             raise ValueError("image-score targets must be a non-empty finite vector")
         return (y > 0).astype(float) if self.target == "oversized" else y
 
     def _features(self, values: np.ndarray) -> np.ndarray:
-        features = np.asarray(values, float)
+        features = np.asarray(values)
+        if np.iscomplexobj(features):
+            raise ValueError("image-score features must be real")
+        features = np.asarray(features, float)
         rank = 2 if self.backend == "descriptor" else 5
         if (features.ndim != rank or any(size == 0 for size in features.shape)
                 or not np.isfinite(features).all()
@@ -263,7 +269,7 @@ class SacImageScorer:
         """Out-of-fold scores from patient-grouped folds (no case is scored by a model trained on it)."""
         from .model_selection import group_kfold
 
-        F, y = np.asarray(F, float), np.asarray(y, float)
+        F, y = np.asarray(F), np.asarray(y)
         self._y(y)
         if F.ndim < 1 or len(F) != len(y) or len(groups) != len(y):
             raise ValueError("F, y and groups must have aligned rows")
