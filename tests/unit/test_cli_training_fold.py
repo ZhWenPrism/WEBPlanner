@@ -1,8 +1,11 @@
+import pytest
+
+pytest.importorskip("torch")
+
 import argparse
 import inspect
 from types import SimpleNamespace
 from unittest.mock import Mock
-import pytest
 from webplanner.cli.main import cmd_train_seg
 
 @pytest.mark.parametrize("fold", [-1, 2])

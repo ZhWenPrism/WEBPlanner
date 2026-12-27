@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from webplanner.segmentation.trainer import TrainerConfig
+from webplanner.segmentation.config import TrainerConfig
 
 
 @pytest.mark.parametrize("field,value", [
