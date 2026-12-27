@@ -24,7 +24,7 @@ import numpy as np
 from scipy import ndimage as ndi
 from scipy.spatial import ConvexHull
 
-from ..types import NECK, SAC, DeviceSize, Volume
+from ..types import LABELS, NECK, SAC, DeviceSize, Volume
 
 DESCRIPTOR_NAMES = ["log_volume_mm3", "surface_to_volume", "sphericity", "solidity", "elongation", "flatness",
                     "major_axis_mm", "int_p10_rel", "int_p90_rel", "int_cv", "sac_bg_contrast", "boundary_gradient"]
@@ -52,6 +52,8 @@ def _paired_volumes(image, labels, spacing):
     for name, volume in (("image", img), ("labels", lab)):
         if volume.array.dtype.kind not in "biuf" or not np.isfinite(volume.array).all():
             raise ValueError(f"{name} must contain finite real values")
+    if not np.isin(lab.array, tuple(LABELS)).all():
+        raise ValueError("labels must contain anatomical class IDs from LABELS")
     return img, lab
 
 
