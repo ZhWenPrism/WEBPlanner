@@ -21,6 +21,7 @@ from numbers import Integral
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
+from .cnn_score import build_cnn as _build_cnn
 
 from .image_features import (ArrayOrVolume, DESCRIPTOR_NAMES, _as_volume, _paired_volumes,
                              _surface_area, _hull_volume, sac_mask, width_step_target,
@@ -30,15 +31,6 @@ from .image_features import (ArrayOrVolume, DESCRIPTOR_NAMES, _as_volume, _paire
 # --------------------------------------------------------------------------------------------------------------------
 # CNN backend (PyTorch imported lazily)
 # --------------------------------------------------------------------------------------------------------------------
-def _build_cnn(in_ch: int = 2, width: int = 8):
-    import torch.nn as nn
-
-    def block(ci: int, co: int, stride: int):
-        return [nn.Conv3d(ci, co, 3, stride=stride, padding=1), nn.InstanceNorm3d(co, affine=True), nn.LeakyReLU(0.01)]
-
-    w = width
-    return nn.Sequential(*block(in_ch, w, 1), *block(w, 2 * w, 2), *block(2 * w, 4 * w, 2), *block(4 * w, 4 * w, 2),
-                         nn.AdaptiveAvgPool3d(1), nn.Flatten(), nn.Dropout(0.2), nn.Linear(4 * w, 1))
 
 
 class SacImageScorer:
@@ -167,60 +159,13 @@ class SacImageScorer:
         return torch.device(self.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
     def _fit_cnn(self, F: np.ndarray, y: np.ndarray) -> Dict[str, Any]:
-        import torch
+        from .cnn_score import fit_cnn
 
-        torch.manual_seed(self.seed)
-        rng = np.random.default_rng(self.seed)
-        dev = self._torch_device()
-        net = _build_cnn(F.shape[1], self.width).to(dev)
-        if self.target == "width_step":
-            mu, sd = float(y.mean()), float(y.std()) or 1.0
-            loss_fn = torch.nn.MSELoss()
-        else:
-            mu, sd = 0.0, 1.0
-            loss_fn = torch.nn.BCEWithLogitsLoss()
-        t = (y - mu) / sd
-        opt = torch.optim.Adam(net.parameters(), lr=self.lr, weight_decay=1e-4)
-        n, history = len(F), []
-        for _ in range(self.epochs):
-            net.train()
-            perm, total = rng.permutation(n), 0.0
-            for s in range(0, n, self.batch_size):
-                b = perm[s:s + self.batch_size]
-                xb = F[b].copy()
-                for ax in (2, 3, 4):                                   # random mirroring per batch
-                    if rng.random() < 0.5:
-                        xb = np.flip(xb, axis=ax)
-                xb = torch.from_numpy(np.ascontiguousarray(xb, np.float32)).to(dev)
-                tb = torch.from_numpy(t[b].astype(np.float32)).to(dev)
-                opt.zero_grad()
-                loss = loss_fn(net(xb)[:, 0], tb)
-                if not torch.isfinite(loss):
-                    raise ValueError("image scorer training loss must be finite")
-                loss.backward()
-                if any(parameter.grad is not None and not torch.isfinite(parameter.grad).all()
-                       for parameter in net.parameters()):
-                    raise ValueError("image scorer training gradients must be finite")
-                opt.step()
-                total += float(loss.item()) * len(b)
-            history.append(total / n)
-        return {"net": net, "mu": mu, "sd": sd, "history": history}
+        return fit_cnn(F, y, target=self.target, width=self.width, epochs=self.epochs,
+                       batch_size=self.batch_size, lr=self.lr, seed=self.seed,
+                       device=self._torch_device(), build_network=_build_cnn)
 
     def _predict_cnn(self, F: np.ndarray) -> np.ndarray:
-        import torch
+        from .cnn_score import predict_cnn
 
-        net, dev = self.model_["net"], self._torch_device()
-        net.eval()
-        out = []
-        with torch.no_grad():
-            for s in range(0, len(F), self.batch_size):
-                xb = torch.from_numpy(np.ascontiguousarray(F[s:s + self.batch_size], np.float32)).to(dev)
-                prediction = net(xb)
-                if (not isinstance(prediction, torch.Tensor) or prediction.ndim != 2
-                        or prediction.shape != (len(xb), 1) or prediction.is_complex()
-                        or not torch.isfinite(prediction).all()):
-                    raise ValueError("CNN image scores must be finite real scalars aligned with batch rows")
-                if prediction.dtype in (torch.float16, torch.bfloat16):
-                    prediction = prediction.float()
-                out.append(prediction[:, 0].cpu().numpy())
-        return np.concatenate(out).astype(float) * self.model_["sd"] + self.model_["mu"]
+        return predict_cnn(self.model_, F, batch_size=self.batch_size, device=self._torch_device())
