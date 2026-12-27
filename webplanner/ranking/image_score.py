@@ -336,5 +336,12 @@ class SacImageScorer:
         with torch.no_grad():
             for s in range(0, len(F), self.batch_size):
                 xb = torch.from_numpy(np.ascontiguousarray(F[s:s + self.batch_size], np.float32)).to(dev)
-                out.append(net(xb)[:, 0].cpu().numpy())
+                prediction = net(xb)
+                if (not isinstance(prediction, torch.Tensor) or prediction.ndim != 2
+                        or prediction.shape != (len(xb), 1) or prediction.is_complex()
+                        or not torch.isfinite(prediction).all()):
+                    raise ValueError("CNN image scores must be finite real scalars aligned with batch rows")
+                if prediction.dtype in (torch.float16, torch.bfloat16):
+                    prediction = prediction.float()
+                out.append(prediction[:, 0].cpu().numpy())
         return np.concatenate(out).astype(float) * self.model_["sd"] + self.model_["mu"]
