@@ -30,6 +30,10 @@ def gaussian_importance_map(patch_size: Sequence[int], sigma_scale: float = 1.0 
     for name, value in (("sigma_scale", sigma_scale), ("value_scale", value_scale)):
         if (isinstance(value, (bool, np.bool_)) or not isinstance(value, Real) or not np.isfinite(value) or value <= 0):
             raise ValueError(f"{name} must be finite and positive")
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        stored_scale = np.float32(value_scale)
+    if not np.isfinite(stored_scale) or stored_scale <= 0:
+        raise ValueError("value_scale must remain finite and positive in float32")
     axes = [((np.arange(n) - (n - 1) / 2.0) / max(n * sigma_scale, 1e-6)) ** 2 for n in patch_size]
     log_weights = -0.5 * (axes[0][:, None, None] + axes[1][None, :, None] + axes[2][None, None, :])
     g = (np.exp(log_weights - log_weights.max()) * value_scale).astype(np.float32)
