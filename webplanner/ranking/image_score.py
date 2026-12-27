@@ -17,7 +17,7 @@ patient groups so that every case receives a score from a model that did not see
 """
 from __future__ import annotations
 
-from numbers import Integral
+from numbers import Integral, Real
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -133,6 +133,13 @@ def sac_crop(image: ArrayOrVolume, labels: ArrayOrVolume, shape: Tuple[int, int,
              extent_mm: float = 20.0, spacing: Optional[Sequence[float]] = None) -> np.ndarray:
     """Two-channel crop ``(2, *shape)`` centred on the sac centroid with a fixed physical extent (so that the CNN sees
     absolute size): channel 0 intensity / sac median (clipped to [0, 3]), channel 1 sac mask."""
+    shape = tuple(shape)
+    if (len(shape) != 3 or any(isinstance(value, (bool, np.bool_))
+            or not isinstance(value, Integral) or value <= 0 for value in shape)):
+        raise ValueError("crop shape must contain three positive integers")
+    if (isinstance(extent_mm, (bool, np.bool_)) or not isinstance(extent_mm, Real)
+            or not np.isfinite(extent_mm) or extent_mm <= 0):
+        raise ValueError("crop extent_mm must be finite and positive")
     img, lab = _paired_volumes(image, labels, spacing)
     m = sac_mask(lab)
     if not m.any():
