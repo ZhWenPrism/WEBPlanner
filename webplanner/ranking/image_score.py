@@ -276,7 +276,7 @@ class SacImageScorer:
     def fit_predict_oof(self, F: np.ndarray, y: Sequence[float], groups: Sequence[Any], n_splits: int = 5,
                         seed: Optional[int] = None) -> np.ndarray:
         """Out-of-fold scores from patient-grouped folds (no case is scored by a model trained on it)."""
-        from .model_selection import group_kfold
+        from .grouping import group_kfold
 
         F, y = np.asarray(F), np.asarray(y)
         self._y(y)
