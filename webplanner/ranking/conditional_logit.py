@@ -105,11 +105,15 @@ class ConditionalLogit:
             raise ValueError("infeasible_chosen must be 'add' or 'raise'")
         if isinstance(max_iter, (bool, np.bool_)) or not isinstance(max_iter, Integral) or max_iter < 1:
             raise ValueError("max_iter must be a positive integer")
+        if np.iscomplexobj(l2) or np.ndim(l2) != 0:
+            raise ValueError("l2 must be a real scalar")
         self.l2 = float(l2)
         if not np.isfinite(self.l2) or self.l2 < 0:
             raise ValueError("l2 must be finite and non-negative")
         self.standardize = bool(standardize)
         self.max_iter = int(max_iter)
+        if np.iscomplexobj(tol) or np.ndim(tol) != 0:
+            raise ValueError("tol must be a real scalar")
         self.tol = float(tol)
         if not np.isfinite(self.tol) or self.tol <= 0:
             raise ValueError("tol must be finite and positive")
