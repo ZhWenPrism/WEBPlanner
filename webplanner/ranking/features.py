@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 import numpy as np
@@ -113,6 +114,11 @@ class CandidateSet:
             raise ValueError("feasible mask must have one entry per size")
         if not self.feasible.any():
             raise ValueError(f"case {self.case_id}: empty feasible set")
+        for name in ("chosen_index", "chart_index"):
+            index = getattr(self, name)
+            if index is not None and (isinstance(index, (bool, np.bool_))
+                                      or not isinstance(index, Integral) or not 0 <= index < len(self.sizes)):
+                raise ValueError(f"{name} must be an integer within the candidate catalogue")
 
     @property
     def n_sizes(self) -> int:
