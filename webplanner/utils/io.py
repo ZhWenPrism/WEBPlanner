@@ -19,6 +19,8 @@ def load_volume(path: PathLike) -> Volume:
     path = Path(path)
     if path.suffix == ".npz":
         with np.load(path, allow_pickle=False) as z:
+            if len(z.files) != len(set(z.files)):
+                raise ValueError("volume archives cannot repeat array names")
             return Volume(z["array"], tuple(z["spacing"]), tuple(z.get("origin", (0.0, 0.0, 0.0))),
                           tuple(z.get("direction", np.eye(3).ravel())))
     try:
