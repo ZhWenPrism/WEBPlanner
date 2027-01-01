@@ -96,8 +96,17 @@ class CandidateSet:
     info: Dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self.X = np.asarray(self.X, float)
-        self.feasible = np.asarray(self.feasible, bool)
+        X = np.asarray(self.X)
+        feasible = np.asarray(self.feasible)
+        if X.dtype.kind not in "biuf" or not np.isfinite(X).all():
+            raise ValueError("candidate features must be finite real numbers")
+        if feasible.dtype.kind not in "biuf" or not np.all((feasible == 0) | (feasible == 1)):
+            raise ValueError("feasible mask must contain only booleans or binary numbers")
+        if (not self.names or any(not isinstance(name, str) or not name.strip() for name in self.names)
+                or len(set(self.names)) != len(self.names)):
+            raise ValueError("candidate feature names must be non-empty and unique")
+        self.X = np.asarray(X, float)
+        self.feasible = np.asarray(feasible, bool)
         if self.X.shape != (len(self.sizes), len(self.names)):
             raise ValueError(f"X has shape {self.X.shape}, expected {(len(self.sizes), len(self.names))}")
         if self.feasible.shape != (len(self.sizes),):
@@ -134,7 +143,7 @@ class CandidateSet:
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "CandidateSet":
         sizes = [DeviceSize(float(w), float(h), str(f)) for f, w, h in d["sizes"]]
-        return cls(str(d["case_id"]), sizes, np.asarray(d["X"], float), np.asarray(d["feasible"], bool), list(d["names"]),
+        return cls(str(d["case_id"]), sizes, d["X"], d["feasible"], list(d["names"]),
                    d.get("chosen_index"), d.get("chart_index"), d.get("patient_id"), d.get("centre"),
                    bool(d.get("fallback", False)), dict(d.get("info", {})))
 
