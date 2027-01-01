@@ -185,12 +185,16 @@ class ConditionalLogit:
     def utility(self, cs: CandidateSet) -> np.ndarray:
         """Linear utilities ``beta^T phi`` (standardised scale) for all sizes, ``-inf`` for infeasible sizes."""
         self._check(cs)
-        return np.where(cs.feasible, self._transform(cs.X) @ self.beta_, -np.inf)
+        X = np.where(cs.feasible[:, None], cs.X, self.mean_)
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            utilities = self._transform(X) @ self.beta_
+        if not np.isfinite(utilities[cs.feasible]).all():
+            raise ValueError("feasible candidate utilities must be finite")
+        return np.where(cs.feasible, utilities, -np.inf)
 
     def predict_proba(self, cs: CandidateSet) -> np.ndarray:
         """Probabilities over all sizes of ``cs`` (0 outside the feasible set; sums to 1)."""
-        self._check(cs)
-        return _softmax_masked(self._transform(cs.X) @ self.beta_, cs.feasible)
+        return _softmax_masked(self.utility(cs), cs.feasible)
 
     def predict_proba_many(self, sets: Sequence[CandidateSet]) -> List[np.ndarray]:
         return [self.predict_proba(cs) for cs in sets]
