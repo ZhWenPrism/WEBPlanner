@@ -39,7 +39,10 @@ def _search_grid(grid, metric: str) -> List[float]:
     try:
         if isinstance(grid, (str, bytes)):
             raise ValueError
-        values = np.asarray(list(grid), dtype=float)
+        raw = np.asarray(list(grid))
+        if raw.dtype.kind not in "biuf":
+            raise ValueError
+        values = np.asarray(raw, dtype=float)
     except (TypeError, ValueError) as exc:
         raise ValueError("l2 grid must be a non-empty finite non-negative vector") from exc
     if values.ndim != 1 or not values.size or not np.isfinite(values).all() or np.any(values < 0):

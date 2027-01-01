@@ -27,68 +27,8 @@ from scipy.optimize import minimize
 from ..types import DeviceSize
 from ..utils.io import read_json, write_json
 from .features import CandidateSet
-
-ChosenLike = Optional[Sequence[Union[int, DeviceSize, None]]]
-
-
-def resolve_chosen(sets: Sequence[CandidateSet], chosen: ChosenLike = None) -> np.ndarray:
-    """Chosen indices from ints, ``DeviceSize`` objects, or (``chosen=None``) ``CandidateSet.chosen_index``."""
-    if chosen is None:
-        chosen = [cs.chosen_index for cs in sets]
-    if len(chosen) != len(sets):
-        raise ValueError(f"{len(chosen)} chosen entries for {len(sets)} candidate sets")
-    out = np.empty(len(sets), int)
-    for i, (cs, c) in enumerate(zip(sets, chosen)):
-        if c is None:
-            raise ValueError(f"case {cs.case_id}: no chosen (implanted) size")
-        if isinstance(c, DeviceSize):
-            idx = cs.index_of(c)
-        elif isinstance(c, Integral) and not isinstance(c, bool):
-            idx = int(c)
-        else:
-            raise ValueError(f"case {cs.case_id}: chosen index must be an integer")
-        if not 0 <= idx < cs.n_sizes:
-            raise ValueError(f"case {cs.case_id}: chosen index {idx} out of range")
-        out[i] = idx
-    return out
-
-
-def pack(sets: Sequence[CandidateSet]) -> Tuple[np.ndarray, np.ndarray]:
-    """Pad candidate sets to ``X (n, m, p)`` and ``mask (n, m)``; padded rows are zero and masked out."""
-    if not sets:
-        raise ValueError("no candidate sets")
-    names = sets[0].names
-    for cs in sets:
-        if cs.names != names:
-            raise ValueError(f"case {cs.case_id}: feature names differ from the first candidate set")
-    n, m, p = len(sets), max(cs.n_sizes for cs in sets), len(names)
-    X = np.zeros((n, m, p))
-    mask = np.zeros((n, m), bool)
-    for i, cs in enumerate(sets):
-        X[i, :cs.n_sizes] = cs.X
-        mask[i, :cs.n_sizes] = cs.feasible
-    return X, mask
-
-
-def penalised_nll(beta: np.ndarray, X: np.ndarray, mask: np.ndarray, chosen: np.ndarray, l2: float) -> Tuple[float, np.ndarray]:
-    """``(f, grad)`` with ``f = -sum_i log P(chosen_i | x_i) + (l2 / 2) ||beta||^2``; log-sum-exp stabilised."""
-    rows = np.arange(X.shape[0])
-    U = np.where(mask, X @ beta, -np.inf)
-    umax = U.max(axis=1, keepdims=True)
-    E = np.exp(U - umax)
-    S = E.sum(axis=1, keepdims=True)
-    log_z = umax[:, 0] + np.log(S[:, 0])
-    P = E / S
-    f = -float(np.sum(U[rows, chosen] - log_z)) + 0.5 * l2 * float(beta @ beta)
-    g = -(X[rows, chosen] - np.einsum("nm,nmp->np", P, X)).sum(axis=0) + l2 * beta
-    return f, g
-
-
-def _softmax_masked(u: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    u = np.where(mask, u, -np.inf)
-    e = np.exp(u - u.max(axis=-1, keepdims=True))
-    return e / e.sum(axis=-1, keepdims=True)
-
+from .logit_io import encode_ranker, decode_ranker
+from .choice_math import ChosenLike, resolve_chosen, pack, penalised_nll, _softmax_masked
 
 def validate_top_k(value) -> int:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < 1:
@@ -105,11 +45,15 @@ class ConditionalLogit:
             raise ValueError("infeasible_chosen must be 'add' or 'raise'")
         if isinstance(max_iter, (bool, np.bool_)) or not isinstance(max_iter, Integral) or max_iter < 1:
             raise ValueError("max_iter must be a positive integer")
+        if np.iscomplexobj(l2) or np.ndim(l2) != 0:
+            raise ValueError("l2 must be a real scalar")
         self.l2 = float(l2)
         if not np.isfinite(self.l2) or self.l2 < 0:
             raise ValueError("l2 must be finite and non-negative")
         self.standardize = bool(standardize)
         self.max_iter = int(max_iter)
+        if np.iscomplexobj(tol) or np.ndim(tol) != 0:
+            raise ValueError("tol must be a real scalar")
         self.tol = float(tol)
         if not np.isfinite(self.tol) or self.tol <= 0:
             raise ValueError("tol must be finite and positive")
@@ -185,12 +129,16 @@ class ConditionalLogit:
     def utility(self, cs: CandidateSet) -> np.ndarray:
         """Linear utilities ``beta^T phi`` (standardised scale) for all sizes, ``-inf`` for infeasible sizes."""
         self._check(cs)
-        return np.where(cs.feasible, self._transform(cs.X) @ self.beta_, -np.inf)
+        X = np.where(cs.feasible[:, None], cs.X, self.mean_)
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            utilities = self._transform(X) @ self.beta_
+        if not np.isfinite(utilities[cs.feasible]).all():
+            raise ValueError("feasible candidate utilities must be finite")
+        return np.where(cs.feasible, utilities, -np.inf)
 
     def predict_proba(self, cs: CandidateSet) -> np.ndarray:
         """Probabilities over all sizes of ``cs`` (0 outside the feasible set; sums to 1)."""
-        self._check(cs)
-        return _softmax_masked(self._transform(cs.X) @ self.beta_, cs.feasible)
+        return _softmax_masked(self.utility(cs), cs.feasible)
 
     def predict_proba_many(self, sets: Sequence[CandidateSet]) -> List[np.ndarray]:
         return [self.predict_proba(cs) for cs in sets]
@@ -229,38 +177,11 @@ class ConditionalLogit:
 
     # ---------------------------------------------------------------- IO
     def to_dict(self) -> Dict[str, Any]:
-        if self.beta_ is None:
-            raise RuntimeError("model is not fitted")
-        return {"model": "ConditionalLogit", "l2": self.l2, "standardize": self.standardize, "max_iter": self.max_iter,
-                "tol": self.tol, "infeasible_chosen": self.infeasible_chosen, "names": list(self.names_),
-                "beta": self.beta_.tolist(), "mean": self.mean_.tolist(), "scale": self.scale_.tolist(),
-                "n_cases": self.n_cases_, "n_iter": self.n_iter_, "converged": self.converged_,
-                "n_added_chosen": self.n_added_chosen_}
+        return encode_ranker(self)
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "ConditionalLogit":
-        m = cls(l2=d["l2"], standardize=d["standardize"], max_iter=d["max_iter"], tol=d["tol"],
-                infeasible_chosen=d.get("infeasible_chosen", "add"))
-        names = list(d["names"])
-        if (not names or any(not isinstance(name, str) or not name.strip() for name in names)
-                or len(set(names)) != len(names)):
-            raise ValueError("ranker feature names must be non-empty and unique")
-        arrays = {}
-        for name in ("beta", "mean", "scale"):
-            value = np.asarray(d[name])
-            if (value.shape != (len(names),) or value.dtype.kind not in "biuf"
-                    or not np.isfinite(value).all()):
-                raise ValueError(f"ranker {name} must be a finite vector aligned with feature names")
-            arrays[name] = np.array(value, dtype=float, copy=True)
-        if np.any(arrays["scale"] <= 0):
-            raise ValueError("ranker scales must be positive")
-        m.names_ = names
-        m.beta_, m.mean_, m.scale_ = arrays["beta"], arrays["mean"], arrays["scale"]
-        m.n_cases_ = int(d.get("n_cases", 0))
-        m.n_iter_ = int(d.get("n_iter", 0))
-        m.converged_ = bool(d.get("converged", True))
-        m.n_added_chosen_ = int(d.get("n_added_chosen", 0))
-        return m
+        return decode_ranker(d, cls)
 
     def save(self, path: Union[str, Path]) -> Path:
         return write_json(self.to_dict(), path)
