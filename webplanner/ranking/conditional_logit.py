@@ -27,6 +27,7 @@ from scipy.optimize import minimize
 from ..types import DeviceSize
 from ..utils.io import read_json, write_json
 from .features import CandidateSet
+from .logit_io import encode_ranker, decode_ranker
 from .choice_math import ChosenLike, resolve_chosen, pack, penalised_nll, _softmax_masked
 
 def validate_top_k(value) -> int:
@@ -176,38 +177,11 @@ class ConditionalLogit:
 
     # ---------------------------------------------------------------- IO
     def to_dict(self) -> Dict[str, Any]:
-        if self.beta_ is None:
-            raise RuntimeError("model is not fitted")
-        return {"model": "ConditionalLogit", "l2": self.l2, "standardize": self.standardize, "max_iter": self.max_iter,
-                "tol": self.tol, "infeasible_chosen": self.infeasible_chosen, "names": list(self.names_),
-                "beta": self.beta_.tolist(), "mean": self.mean_.tolist(), "scale": self.scale_.tolist(),
-                "n_cases": self.n_cases_, "n_iter": self.n_iter_, "converged": self.converged_,
-                "n_added_chosen": self.n_added_chosen_}
+        return encode_ranker(self)
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "ConditionalLogit":
-        m = cls(l2=d["l2"], standardize=d["standardize"], max_iter=d["max_iter"], tol=d["tol"],
-                infeasible_chosen=d.get("infeasible_chosen", "add"))
-        names = list(d["names"])
-        if (not names or any(not isinstance(name, str) or not name.strip() for name in names)
-                or len(set(names)) != len(names)):
-            raise ValueError("ranker feature names must be non-empty and unique")
-        arrays = {}
-        for name in ("beta", "mean", "scale"):
-            value = np.asarray(d[name])
-            if (value.shape != (len(names),) or value.dtype.kind not in "biuf"
-                    or not np.isfinite(value).all()):
-                raise ValueError(f"ranker {name} must be a finite vector aligned with feature names")
-            arrays[name] = np.array(value, dtype=float, copy=True)
-        if np.any(arrays["scale"] <= 0):
-            raise ValueError("ranker scales must be positive")
-        m.names_ = names
-        m.beta_, m.mean_, m.scale_ = arrays["beta"], arrays["mean"], arrays["scale"]
-        m.n_cases_ = int(d.get("n_cases", 0))
-        m.n_iter_ = int(d.get("n_iter", 0))
-        m.converged_ = bool(d.get("converged", True))
-        m.n_added_chosen_ = int(d.get("n_added_chosen", 0))
-        return m
+        return decode_ranker(d, cls)
 
     def save(self, path: Union[str, Path]) -> Path:
         return write_json(self.to_dict(), path)
